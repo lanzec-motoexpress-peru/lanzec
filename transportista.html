@@ -428,6 +428,13 @@
         details.fotobar[open] > summary::after { content: " ⌄" }
         details.fotobar .inner { padding: 0 14px 12px }
         @media(max-width:760px) { body { font-size: 15px } .topbar { padding: 8px 12px } }
+
+        /* ===== v7: estrellas, ubicación y filtros ===== */
+        .stars { color: #f5b301; letter-spacing: 2px }
+        .av-on { color: #35d58a; font-weight: 700 }
+        .histbar { display: flex; gap: 6px; margin: 4px 0 8px }
+        .histbar .hf { flex: 1; padding: 6px 4px; font-size: .78rem; border-radius: 10px; border: 1px solid #ffffff30; background: transparent; color: inherit; cursor: pointer }
+        .histbar .hf.on { background: var(--cyan, #1fd1e0); color: #00121a; border-color: transparent; font-weight: 700 }
     </style>
 </head>
 <body data-page="transporter">
@@ -455,7 +462,10 @@
             </div>
             <h1 id="welcome">Panel de piloto</h1>
             <p class="muted" id="motoLine" style="margin:0"></p>
+            <p id="ratingLine" style="margin:2px 0 0;font-size:.85rem"></p>
         </section>
+
+        <section class="card" id="locCard" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 12px;font-size:.85rem"></section>
 
         <section class="card" id="availCard">
             <div class="arow"><b>Mi disponibilidad</b> <small id="availStatus" class="muted">Consultando…</small></div>
