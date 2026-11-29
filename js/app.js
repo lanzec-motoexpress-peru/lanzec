@@ -1012,6 +1012,12 @@
       function schedTxt(a) {
         return a && a.sched_start && a.sched_end && new Date(a.sched_end) > Date.now() ? '<small>Horario: ' + hmL(a.sched_start) + ' a ' + hmL(a.sched_end) + '</small>' : '';
       }
+      function sinceTxt(a) {
+        if (!a || !a.since) return '';
+        var m = Math.max(0, Math.round((Date.now() - new Date(a.since).getTime()) / 6e4));
+        var t = m < 60 ? m + ' min' : m < 1440 ? Math.floor(m / 60) + ' h ' + (m % 60) + ' min' : Math.floor(m / 1440) + ' d ' + Math.floor(m % 1440 / 60) + ' h';
+        return '<small>Disponible desde hace ' + t + '</small>';
+      }
       function avTag(p) {
         if (!AV || p.role !== 'transporter' || p.account_status !== 'active') return '';
         var a = AV.get(p.id); if (!a) return '';
@@ -1071,16 +1077,18 @@
         var avEl = $('#adminAvail');
         if (avEl) {
           var avl = AV ? trs.filter(function (p) { var a = AV.get(p.id); return a && a.available; }) : [];
+          avl.sort(function (x, y) { return new Date(AV.get(x.id).since || 0) - new Date(AV.get(y.id).since || 0); });
           var avs = avl.filter(ok);
           avEl.innerHTML = !AV ? '<div class="empty">Falta ejecutar 06_admin_disponibles.sql en Supabase.</div>' :
             avs.length ? avs.map(function (p) {
               var t = T.get(p.id), a = AV.get(p.id);
               var ph = t && t.photo_path ? '<img class="avatar" alt="Foto de ' + esc(p.full_name) + '" data-zoom="' + esc(photoUrl(t.photo_path)) + '" data-caption="' + esc(p.full_name) + '" src="' + esc(photoUrl(t.photo_path)) + '" style="cursor:zoom-in">' : '';
               return '<div class="admin-row"><div class="urow">' + ph + '<div class="nm"><b>' + esc(p.full_name) + '</b></div></div>' +
-                '<small><span class="av-on">Disponible</span></small>' + schedTxt(a) + ratingTxt(p.id) +
+                '<small><span class="av-on">Disponible</span></small>' + sinceTxt(a) + schedTxt(a) + ratingTxt(p.id) +
                 '<small>Cel ' + esc(p.phone) + '</small>' +
                 (t ? '<small>' + esc(t.motorcycle) + ' · ' + esc(t.motorcycle_color) + ' · Placa ' + esc(t.plate) + '</small>' : '') +
-                '<div class="actions">' + waLink(p.phone) + '</div></div>';
+                '<div class="actions">' + waLink(p.phone) +
+                '<button class="btn danger small" data-a="unavail" data-id="' + p.id + '" data-n="' + esc(p.full_name) + '">Poner no disponible</button></div></div>';
             }).join('') : '<div class="empty">No hay pilotos disponibles ahora.</div>';
           var cd = $('#cnt-disp'); if (cd) cd.textContent = AV ? '(' + avl.length + ')' : '';
         }
@@ -1150,7 +1158,7 @@
         subscription_rejected: 'Pago rechazado', complaint_status: 'Estado de reclamo',
         subscription_granted: 'Suscripción activada por admin', subscription_adjusted: 'Días de suscripción ajustados',
         subscription_revoked: 'Suscripción retirada', service_status: 'Estado de servicio cambiado',
-        service_assigned: 'Servicio asignado', profile_edited: 'Datos de usuario editados', account_deleted: 'Cuenta eliminada' };
+        service_assigned: 'Servicio asignado', profile_edited: 'Datos de usuario editados', account_deleted: 'Cuenta eliminada', pilot_unavailable: 'Piloto puesto como no disponible' };
       var auEl = $('#adminAudit');
       if (auEl) auEl.innerHTML = au.length ? au.map(function (a) {
         var d = a.detail || {}, tgt = a.action === 'account_deleted' ? esc((d.name || '—') + (d.email ? ' (' + d.email + ')' : '')) : a.target_type === 'user' ? nm(a.target_id) : (d.user_id ? nm(d.user_id) : String(a.target_id || '').slice(0, 8));
@@ -1183,6 +1191,7 @@
       if (a === 'grant' && !confirm('¿Activar el plan ' + b.dataset.l + ' (' + money(Number(b.dataset.p)) + ') a ' + b.dataset.n + '? Se registra como pago recibido y se suma a la suscripción vigente.')) return;
       if (a === 'revoke' && !confirm('¿Quitar la suscripción vigente a ' + b.dataset.n + '?')) return;
       if (a === 'svc' && v === 'cancelled' && !confirm('¿Cancelar este servicio?')) return;
+      if (a === 'unavail' && !confirm('¿Poner a ' + b.dataset.n + ' como NO DISPONIBLE? Dejará de recibir solicitudes y se le avisará. Podrá volver a pulsar Disponible cuando quiera.')) return;
       if (a === 'adjust') {
         var dd = prompt('¿Cuántos días sumar o restar a la suscripción? (ej. 7 o -3)');
         if (dd === null) return;
@@ -1215,6 +1224,7 @@
         else if (a === 'grant') await rpc('admin_activate_subscription', { p_user: id, p_plan: v });
         else if (a === 'adjust') await rpc('admin_adjust_subscription', { p_user: id, p_days: extra });
         else if (a === 'revoke') await rpc('admin_revoke_subscription', { p_user: id });
+        else if (a === 'unavail') await rpc('admin_set_pilot_unavailable', { p_user: id });
         else if (a === 'svc') await rpc('admin_set_service_status', { p_id: id, p_status: v });
         else if (a === 'assign') await rpc('admin_assign_service', { p_id: id, p_transporter: extra });
         else if (a === 'edit') await rpc('admin_update_profile', { p_user: id, p_full_name: extra.n, p_phone: extra.p });
