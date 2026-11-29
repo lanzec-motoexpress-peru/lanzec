@@ -215,6 +215,33 @@
     }));
   }
 
+  /* ---------- estrellas, distancia y conteos (v7) ---------- */
+  function starsTxt(n) { var o = ''; for (var i = 1; i <= 5; i++) o += i <= n ? '★' : '☆'; return '<span class="stars">' + o + '</span>'; }
+  function haversineKm(a1, o1, a2, o2) {
+    var R = 6371, rad = Math.PI / 180, dA = (a2 - a1) * rad, dO = (o2 - o1) * rad;
+    var x = Math.sin(dA / 2) * Math.sin(dA / 2) + Math.cos(a1 * rad) * Math.cos(a2 * rad) * Math.sin(dO / 2) * Math.sin(dO / 2);
+    return 2 * R * Math.asin(Math.min(1, Math.sqrt(x)));
+  }
+  function kmTxt(km) { return km < 1 ? Math.round(km * 1000) + ' m' : km.toFixed(1) + ' km'; }
+  function etaMinutes(km) { return Math.max(1, Math.round(km / 25 * 60)); }
+  async function countServices(col, uid, status) {
+    try {
+      var q = sb.from('services').select('id', { count: 'exact', head: true }).eq(col, uid);
+      if (status) q = q.eq('status', status);
+      var r = await q;
+      return r.error ? 0 : (r.count || 0);
+    } catch (e) { return 0; }
+  }
+  async function loadCounts(col, uid) {
+    var a = await Promise.all([countServices(col, uid), countServices(col, uid, 'completed'), countServices(col, uid, 'cancelled')]);
+    return { all: a[0], done: a[1], canc: a[2] };
+  }
+  function histBar(f, c) {
+    var b = function (k, label, n) { return '<button type="button" class="hf' + (f === k ? ' on' : '') + '" data-hf="' + k + '">' + label + ' ' + n + '</button>'; };
+    return '<div class="histbar">' + b('all', 'Todos', c.all) + b('done', 'Completados', c.done) + b('canc', 'Cancelados', c.canc) + '</div>';
+  }
+  function histSummary(c) { return 'Total: ' + c.all + ' · Completados: ' + c.done + ' · Cancelados: ' + c.canc; }
+
   var ACTIONS = {
     'accept-offer': function (b) { return rpc('accept_offer', { p_offer: b.dataset.offer }); },
     'cancel': function (b) { return rpc('update_service_status', { p_id: b.dataset.id, p_status: 'cancelled' }); },
@@ -226,7 +253,8 @@
     },
     'withdraw-offer': function (b) { return rpc('withdraw_offer', { p_service: b.dataset.id }); },
     'start': function (b) { return rpc('update_service_status', { p_id: b.dataset.id, p_status: 'in_progress' }); },
-    'finish': function (b) { return rpc('update_service_status', { p_id: b.dataset.id, p_status: 'completed' }); }
+    'finish': function (b) { return rpc('update_service_status', { p_id: b.dataset.id, p_status: 'completed' }); },
+    'rate': function (b) { return rpc('rate_service', { p_service: b.dataset.id, p_stars: parseInt(b.dataset.stars, 10) }); }
   };
   var CONFIRM = {
     cancel: '¿Cancelar este servicio?', finish: '¿Marcar el servicio como finalizado?',
@@ -420,12 +448,15 @@
     var f = $('#requestForm');
     if (blocked) { notice(blocked, true); f.style.display = 'none'; return; }
 
+    var gps = null;
+    $('#origin').addEventListener('input', function () { gps = null; });
     $('#locate').addEventListener('click', function () {
       var b = $('#locate');
       if (!navigator.geolocation) return notice('Tu navegador no permite obtener la ubicación.', true);
       b.disabled = true;
       navigator.geolocation.getCurrentPosition(function (pos) {
         $('#origin').value = 'Ubicación GPS: ' + pos.coords.latitude.toFixed(6) + ', ' + pos.coords.longitude.toFixed(6);
+        gps = { lat: pos.coords.latitude, lng: pos.coords.longitude };
         b.disabled = false;
         notice('Ubicación agregada. Puedes añadir una referencia para ayudar al piloto.');
       }, function () {
@@ -456,14 +487,25 @@
           '</strong><button class="btn small" data-act="accept-offer" data-offer="' + o.offer_id + '" data-id="' + o.service_id + '">Aceptar</button></div></div>';
       }).join('') + '</div>';
     }
+    var ratedMap = {}, histF = 'all', histC = { all: 0, done: 0, canc: 0 };
     function card(s, offers) {
       var c = contacts.get(s.id), actions = '';
       if (['requested', 'accepted'].indexOf(s.status) >= 0)
         actions = '<button class="btn danger small" data-act="cancel" data-id="' + s.id + '">Cancelar</button>';
+      var etaHtml = s.status === 'accepted' && s.eta_min != null
+        ? '<p class="eta">El piloto llega en <b>≈ ' + s.eta_min + ' min</b></p>' : '';
+      var rateHtml = '';
+      if (s.status === 'completed' && s.transporter_id) {
+        var st0 = ratedMap[s.id];
+        rateHtml = st0 ? '<p class="rate">Tu calificación: ' + starsTxt(st0) + '</p>'
+          : '<p class="rate">Califica el servicio: ' + [1, 2, 3, 4, 5].map(function (n) {
+            return '<button type="button" class="rate-btn" data-act="rate" data-id="' + s.id + '" data-stars="' + n + '" aria-label="' + n + ' estrellas">☆</button>';
+          }).join('') + '</p>';
+      }
       return '<div class="service-card"><div class="row"><span class="pill">' + TYPE[s.service_type] + '</span><span class="pill">' + ST[s.status] + '</span></div>' +
         '<p><b>' + place(s.origin) + '</b>' + (s.origin_reference ? ' <span class="muted">(' + esc(s.origin_reference) + ')</span>' : '') +
         '<br>→ ' + esc(s.destination) + '</p>' +
-        '<p>⏰ Para: <b>' + whenText(s) + '</b></p>' +
+        '<p>⏰ Para: <b>' + whenText(s) + '</b></p>' + etaHtml + rateHtml +
         '<p>' + (s.status === 'requested' ? 'Tu precio propuesto' : 'Precio acordado') + ': <b>' + money(s.final_price || s.proposed_price) + '</b> · Pago: ' + esc(s.payment_method) + '</p>' +
         (s.note ? '<p class="muted">' + esc(s.note) + '</p>' : '') +
         (s.status === 'requested' ? offersHtml(offers) : '') +
@@ -485,18 +527,32 @@
       if (pending && !pn && sbtn) {
         sbtn.insertAdjacentHTML('beforebegin', '<p id="pendingNote" class="note">Ya tienes una solicitud en espera. Podrás pedir otro servicio cuando un piloto la acepte o la canceles.</p>');
       } else if (!pending && pn) pn.remove();
-      var sig = JSON.stringify(r.data.map(function (s) { return [s.id, s.status, s.final_price]; })) +
-        JSON.stringify((of.data || []).map(function (o) { return [o.offer_id, o.price]; })) + contacts.size;
+      try {
+        var rr = await sb.from('ratings').select('service_id,stars').eq('client_id', g.user.id);
+        if (!rr.error) { ratedMap = {}; (rr.data || []).forEach(function (x) { ratedMap[x.service_id] = x.stars; }); }
+      } catch (e) { }
+      var sig = JSON.stringify(r.data.map(function (s) { return [s.id, s.status, s.final_price, s.eta_min]; })) +
+        JSON.stringify((of.data || []).map(function (o) { return [o.offer_id, o.price]; })) + contacts.size +
+        JSON.stringify(ratedMap) + histF;
       if (sig === lastSig && !force) return;
       lastSig = sig;
+      histC = await loadCounts('client_id', g.user.id);
       var isAct = function (s) { return ['requested', 'countered', 'accepted', 'in_progress'].indexOf(s.status) >= 0; };
       var act = r.data.filter(isAct), hist = r.data.filter(function (s) { return !isAct(s); });
       var ab = $('#activeBox'), ac = $('#activeServices');
       if (ab && ac) { ab.style.display = act.length ? '' : 'none'; ac.innerHTML = act.map(function (s) { return card(s, byS[s.id] || []); }).join(''); }
-      box.innerHTML = hist.length ? hist.map(function (s) { return card(s, byS[s.id] || []); }).join('') : '<div class="empty">Aún no tienes servicios anteriores.</div>';
+      var shown = histF === 'done' ? hist.filter(function (s) { return s.status === 'completed'; })
+        : histF === 'canc' ? hist.filter(function (s) { return s.status === 'cancelled'; }) : hist;
+      box.innerHTML = histBar(histF, histC) +
+        (shown.length ? shown.map(function (s) { return card(s, byS[s.id] || []); }).join('') : '<div class="empty">' + (hist.length ? 'No hay servicios en esta lista.' : 'Aún no tienes servicios anteriores.') + '</div>');
+      var hs = $('#histSummary'); if (hs) hs.textContent = histSummary(histC);
     }, 8000);
     bindActions(box, function () { lastSig = ''; return refresh(true); });
     if ($('#activeServices')) bindActions($('#activeServices'), function () { lastSig = ''; return refresh(true); });
+    box.addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-hf]');
+      if (b) { histF = b.dataset.hf; lastSig = ''; refresh(true); }
+    });
     live(['services'], function () { refresh(); });
 
     f.addEventListener('submit', function (e) {
@@ -516,13 +572,17 @@
           destination: String(d.get('destination')).trim(), payment_method: d.get('payment_method'),
           note: String(d.get('note') || '').trim() || null, proposed_price: price, needed_at: needed
         };
-        var r = await sb.from('services').insert(row);
+        var rowGps = Object.assign({}, row);
+        if (gps) { rowGps.origin_lat = gps.lat; rowGps.origin_lng = gps.lng; }
+        var r = await sb.from('services').insert(rowGps);
+        if (r.error && gps && /origin_lat|origin_lng|column/i.test(r.error.message)) r = await sb.from('services').insert(row);
         if (r.error) {
           if (/row-level security/i.test(r.error.message))
             throw new Error('No se pudo enviar: ya tienes otra solicitud en espera (acéptala o cancélala primero).');
           throw r.error;
         }
         notice('Solicitud enviada. Espera la respuesta de un piloto.');
+        gps = null;
         f.reset();
         syncWhen();
         lastSig = '';
@@ -597,8 +657,52 @@
       });
     }
 
-    if (blocked) { var ac0 = $('#availCard'); if (ac0) ac0.style.display = 'none'; notice(blocked, true); box.innerHTML = '<div class="empty">' + esc(blocked) + '</div>'; return; }
+    if (blocked) { var ac0 = $('#availCard'); if (ac0) ac0.style.display = 'none'; var lc0 = $('#locCard'); if (lc0) lc0.style.display = 'none'; notice(blocked, true); box.innerHTML = '<div class="empty">' + esc(blocked) + '</div>'; return; }
     if (!hasSub) notice('Tu suscripción no está activa. Renueva para recibir nuevas solicitudes.', true);
+
+    /* ---------- ubicación del piloto (solo con el panel abierto) ---------- */
+    var loc = null, locT = 0, locState = 'off', etaSent = {}, ratedMap = {}, histF = 'all', histC = { all: 0, done: 0, canc: 0 }, ratingT = 0;
+    function renderLoc() {
+      var el = $('#locCard'); if (!el) return;
+      if (locState === 'on') el.innerHTML = '<span><b>Mi ubicación</b> <span class="av-on">activa</span></span>';
+      else if (locState === 'blocked') el.innerHTML = '<span><b>Mi ubicación</b> <small class="muted">bloqueada. Actívala en los permisos del sitio (candado junto a la dirección) y recarga la página.</small></span>';
+      else el.innerHTML = '<span><b>Mi ubicación</b></span><button class="btn small" id="btnLoc" type="button">Activar mi ubicación</button>';
+      var b = $('#btnLoc'); if (b) b.addEventListener('click', function () { b.disabled = true; readLoc(function () { if (b) b.disabled = false; }); });
+    }
+    function readLoc(cb) {
+      if (!navigator.geolocation) return;
+      navigator.geolocation.getCurrentPosition(function (p) {
+        loc = { lat: p.coords.latitude, lng: p.coords.longitude }; locT = Date.now(); locState = 'on'; renderLoc();
+        if (cb) cb(true);
+      }, function (e) {
+        if (e && e.code === 1) { locState = 'blocked'; loc = null; renderLoc(); }
+        else if (locState === 'off') notice('No se pudo obtener tu ubicación. Intenta de nuevo.', true);
+        if (cb) cb(false);
+      }, { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 });
+    }
+    async function initLoc() {
+      var el = $('#locCard');
+      if (!navigator.geolocation) { if (el) el.style.display = 'none'; return; }
+      try {
+        var pm = navigator.permissions && await navigator.permissions.query({ name: 'geolocation' });
+        if (pm) {
+          if (pm.state === 'granted') { locState = 'on'; renderLoc(); readLoc(function () { lastSig = ''; refresh(); }); return; }
+          if (pm.state === 'denied') { locState = 'blocked'; renderLoc(); return; }
+        }
+      } catch (e) { }
+      locState = 'off'; renderLoc();
+    }
+    async function loadRating() {
+      ratingT = Date.now();
+      var rl = $('#ratingLine'); if (!rl) return;
+      try {
+        var r = await sb.rpc('pilot_ratings', { p_ids: [uid] });
+        if (r.error) throw r.error;
+        var x = (r.data || [])[0];
+        rl.innerHTML = x ? starsTxt(Math.round(Number(x.avg_stars))) + ' ' + Number(x.avg_stars).toFixed(1) + ' (' + x.total + ' calificaciones)' : 'Sin calificaciones aún';
+      } catch (e) { rl.textContent = ''; }
+    }
+    loadRating();
 
     /* ---------- disponibilidad del piloto ---------- */
     var amAvail = true, schedT = null, availTimer = null;
@@ -672,6 +776,7 @@
         '<p><b>' + place(s.origin) + '</b>' + (s.origin_reference ? ' <span class="muted">(' + esc(s.origin_reference) + ')</span>' : '') +
         '<br>→ ' + esc(s.destination) + '</p>' +
         '<p>⏰ Para: <b>' + whenText(s) + '</b></p>' +
+        '<p class="muted">' + (loc && s.origin_lat != null ? 'A <b>' + kmTxt(haversineKm(loc.lat, loc.lng, s.origin_lat, s.origin_lng)) + '</b> de ti' : 'Distancia no disponible') + '</p>' +
         '<p class="muted">Cliente: ' + esc(s.client_name || '—') + ' · Pago: ' + esc(s.payment_method) + '</p>' +
         (s.note ? '<p class="muted">' + esc(s.note) + '</p>' : '') +
         (has ? '<p>Tu oferta: <b>' + money(mo.price) + '</b> · esperando que el cliente elija.</p>' : '') +
@@ -692,6 +797,7 @@
         '<p><b>' + place(s.origin) + '</b>' + (s.origin_reference ? ' <span class="muted">(' + esc(s.origin_reference) + ')</span>' : '') +
         '<br>→ ' + esc(s.destination) + '</p>' +
         '<p>⏰ Para: <b>' + whenText(s) + '</b></p>' +
+        (s.status === 'completed' ? '<p class="rate">' + (ratedMap[s.id] ? 'Calificación: ' + starsTxt(ratedMap[s.id]) : '<span class="muted">Sin calificar</span>') + '</p>' : '') +
         '<p>Precio: <b>' + money(s.final_price || s.proposed_price) + '</b> · Pago: ' + esc(s.payment_method) + '</p>' +
         (s.note ? '<p class="muted">' + esc(s.note) + '</p>' : '') +
         (c ? '<div class="details"><small class="muted">Cliente</small>' + contactHtml(c) + '</div>' : '') +
@@ -712,21 +818,44 @@
       var mine = r.data.filter(function (s) { return s.transporter_id === uid; });
       var avail = r.data.filter(function (s) { return s.status === 'requested'; });
       await loadContacts(mine);
-      var sig = JSON.stringify(r.data.map(function (s) { return [s.id, s.status, s.transporter_id]; })) +
-        JSON.stringify(ro.data.map(function (o) { return [o.service_id, o.price, o.status]; })) + contacts.size + (amAvail ? 'A' : 'N');
+      if (loc) mine.forEach(function (s) {
+        if ((s.status === 'accepted' || s.status === 'in_progress') && s.eta_min == null && s.origin_lat != null && !etaSent[s.id]) {
+          etaSent[s.id] = 1;
+          var km = haversineKm(loc.lat, loc.lng, s.origin_lat, s.origin_lng);
+          sb.rpc('set_service_eta', { p_service: s.id, p_km: Math.round(km * 100) / 100, p_min: etaMinutes(km) }).then(function () { }, function () { });
+        }
+      });
+      if (locState === 'on' && Date.now() - locT > 60000) readLoc(function (ok) { if (ok) refresh(); });
+      if (Date.now() - ratingT > 60000) { ratingT = Date.now(); loadRating(); }
+      try {
+        var rr = await sb.from('ratings').select('service_id,stars').eq('transporter_id', uid);
+        if (!rr.error) { ratedMap = {}; (rr.data || []).forEach(function (x) { ratedMap[x.service_id] = x.stars; }); }
+      } catch (e) { }
+      var sig = JSON.stringify(r.data.map(function (s) { return [s.id, s.status, s.transporter_id, s.eta_min]; })) +
+        JSON.stringify(ro.data.map(function (o) { return [o.service_id, o.price, o.status]; })) + contacts.size + (amAvail ? 'A' : 'N') +
+        JSON.stringify(ratedMap) + histF + (loc ? Math.round(loc.lat * 200) + ',' + Math.round(loc.lng * 200) : '-');
       if (sig === lastSig && !force) return;
       lastSig = sig;
+      histC = await loadCounts('transporter_id', uid);
+      var mineShown = histF === 'done' ? mine.filter(function (s) { return s.status === 'completed'; })
+        : histF === 'canc' ? mine.filter(function (s) { return s.status === 'cancelled'; }) : mine;
       box.innerHTML =
         '<h3>Disponibles (' + avail.length + ')</h3>' +
         (avail.length ? avail.map(function (s) { return availCard(s, offerBy[s.id]); }).join('') : '<div class="empty">' +
           (!hasSub ? 'Activa tu suscripción para ver solicitudes. <a href="suscripcion.html?role=transporter">Suscripciones</a>' :
             !amAvail ? 'Estás no disponible. Pulsa «Disponible» para ver y recibir solicitudes.' :
             'No hay solicitudes compatibles por ahora. Se actualiza al instante.') + '</div>') +
-        '<h3 class="section-title">Mis servicios</h3>' +
-        (mine.length ? mine.map(mineCard).join('') : '<div class="empty">Aún no has tomado servicios.</div>');
+        '<h3 class="section-title">Mis servicios</h3>' + histBar(histF, histC) +
+        (mineShown.length ? mineShown.map(mineCard).join('') : '<div class="empty">' + (mine.length ? 'No hay servicios en esta lista.' : 'Aún no has tomado servicios.') + '</div>') +
+        '<p class="muted" style="text-align:center;font-size:.85rem;margin:8px 0">' + histSummary(histC) + '</p>';
     }, 8000);
     bindActions(box, function () { lastSig = ''; return refresh(true); });
+    box.addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-hf]');
+      if (b) { histF = b.dataset.hf; lastSig = ''; refresh(true); }
+    });
     live(['services', 'offers'], function () { refresh(); });
+    initLoc();
   }
 
   async function complaintsPage() {
@@ -791,13 +920,31 @@
         sb.from('profiles').select('*').order('created_at', { ascending: false }).limit(1000),
         sb.from('transporter_profiles').select('*'),
         sb.from('subscriptions').select('*').order('created_at', { ascending: false }).limit(500),
-        sb.from('services').select('*').order('created_at', { ascending: false }).limit(200),
+        sb.from('services').select('*').order('created_at', { ascending: false }).limit(1000),
         sb.from('complaints').select('*').order('created_at', { ascending: false }).limit(200),
         sb.from('audit_log').select('*').order('created_at', { ascending: false }).limit(100),
         sb.from('offers').select('service_id,status').limit(2000)
       ]);
       res.forEach(function (r) { if (r.error) throw r.error; });
       var pr = res[0].data, tp = res[1].data, su = res[2].data, sv = res[3].data, co = res[4].data, au = res[5].data, offs = res[6].data;
+      var RT = [];
+      try { var rtr = await sb.from('ratings').select('service_id,transporter_id,stars').limit(5000); if (!rtr.error) RT = rtr.data || []; } catch (e) { }
+      var ratingOf = {}, svRating = {};
+      RT.forEach(function (x) {
+        var o = ratingOf[x.transporter_id] || (ratingOf[x.transporter_id] = { sum: 0, n: 0 });
+        o.sum += x.stars; o.n++; svRating[x.service_id] = x.stars;
+      });
+      var cDone = {}, cCanc = {};
+      sv.forEach(function (x) {
+        if (!x.transporter_id) return;
+        if (x.status === 'completed') cDone[x.transporter_id] = (cDone[x.transporter_id] || 0) + 1;
+        if (x.status === 'cancelled') cCanc[x.transporter_id] = (cCanc[x.transporter_id] || 0) + 1;
+      });
+      var ratingTxt = function (id) {
+        var o = ratingOf[id];
+        return '<small>' + (o ? starsTxt(Math.round(o.sum / o.n)) + ' ' + (o.sum / o.n).toFixed(1) + ' (' + o.n + ' calificaciones)' : 'Sin calificaciones aún') +
+          ' · Completados ' + (cDone[id] || 0) + ' · Cancelados ' + (cCanc[id] || 0) + '</small>';
+      };
       var offCount = {};
       offs.forEach(function (o) { if (o.status === 'pending') offCount[o.service_id] = (offCount[o.service_id] || 0) + 1; });
       var U = new Map(pr.map(function (p) { return [p.id, p]; }));
@@ -893,7 +1040,7 @@
         var ph = t && t.photo_path ? '<img class="avatar" alt="Foto de ' + esc(p.full_name) + '" title="Toca para ver la foto" data-zoom="' + esc(photoUrl(t.photo_path)) + '" data-caption="' + esc(p.full_name) + '" src="' + esc(photoUrl(t.photo_path)) + '" style="cursor:zoom-in">' : '';
         return '<div class="admin-row"><div class="urow">' + ph +
           '<div class="nm"><b>' + esc(p.full_name) + '</b></div><span class="pill">' + (SL[p.account_status] || esc(p.account_status)) + '</span></div>' +
-          avTag(p) +
+          avTag(p) + (p.role === 'transporter' ? ratingTxt(p.id) : '') +
           '<small>Cel ' + esc(p.phone) + ' · DNI ' + esc(p.dni) + ' · ' + esc(p.age) + ' años</small>' +
           '<small>' + esc(p.email) + '</small>' +
           (t ? '<small>' + esc(t.motorcycle) + ' · ' + esc(t.motorcycle_color) + ' · Placa ' + esc(t.plate) + '</small><small>' + esc((t.service_types || []).join(', ')) + '</small>' : '') +
@@ -930,7 +1077,7 @@
               var t = T.get(p.id), a = AV.get(p.id);
               var ph = t && t.photo_path ? '<img class="avatar" alt="Foto de ' + esc(p.full_name) + '" data-zoom="' + esc(photoUrl(t.photo_path)) + '" data-caption="' + esc(p.full_name) + '" src="' + esc(photoUrl(t.photo_path)) + '" style="cursor:zoom-in">' : '';
               return '<div class="admin-row"><div class="urow">' + ph + '<div class="nm"><b>' + esc(p.full_name) + '</b></div></div>' +
-                '<small><span class="av-on">Disponible</span></small>' + schedTxt(a) +
+                '<small><span class="av-on">Disponible</span></small>' + schedTxt(a) + ratingTxt(p.id) +
                 '<small>Cel ' + esc(p.phone) + '</small>' +
                 (t ? '<small>' + esc(t.motorcycle) + ' · ' + esc(t.motorcycle_color) + ' · Placa ' + esc(t.plate) + '</small>' : '') +
                 '<div class="actions">' + waLink(p.phone) + '</div></div>';
@@ -980,7 +1127,7 @@
           }
           return '<div class="admin-row"><div class="row"><div><b>' + TYPE[s.service_type] + '</b> · ' + esc(s.origin) + ' → ' + esc(s.destination) +
             '<small>Cliente: ' + nm(s.client_id) + ' · Piloto: ' + nm(s.transporter_id) + ' · ' + money(s.final_price || s.proposed_price) +
-            ' · ' + esc(s.payment_method) + ' · ⏰ ' + whenText(s) + (s.status === 'requested' ? ' · Ofertas: ' + (offCount[s.id] || 0) : '') + ' · ' + fdate(s.created_at) +
+            ' · ' + esc(s.payment_method) + (s.status === 'completed' ? ' · ' + (svRating[s.id] ? starsTxt(svRating[s.id]) : 'Sin calificar') : '') + ' · ⏰ ' + whenText(s) + (s.status === 'requested' ? ' · Ofertas: ' + (offCount[s.id] || 0) : '') + ' · ' + fdate(s.created_at) +
             '</small><small>ID: ' + s.id + '</small></div><span class="pill">' + ST[s.status] + '</span></div>' +
             (acts ? '<div class="actions">' + acts + '</div>' : '') + assign + '</div>';
         }).join('') : empty;
