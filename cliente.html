@@ -421,6 +421,14 @@
         .stat span { font-size: .72rem }
         .actions { gap: 6px; margin-top: 8px }
         @media(max-width:760px) { body { font-size: 15px } .topbar { padding: 8px 12px } }
+
+        /* ===== v7: estrellas y filtros del historial ===== */
+        .stars { color: #f5b301; letter-spacing: 2px }
+        .rate-btn { background: none; border: 0; font-size: 1.7rem; line-height: 1; color: #f5b301; padding: 2px 4px; cursor: pointer; width: auto; min-height: 0 }
+        .eta { color: #35d58a }
+        .histbar { display: flex; gap: 6px; margin: 4px 0 8px }
+        .histbar .hf { flex: 1; padding: 6px 4px; font-size: .78rem; border-radius: 10px; border: 1px solid #ffffff30; background: transparent; color: inherit; cursor: pointer }
+        .histbar .hf.on { background: var(--cyan, #1fd1e0); color: #00121a; border-color: transparent; font-weight: 700 }
     </style>
 </head>
 
@@ -522,6 +530,7 @@
                             </button>
 
                         </div>
+                        <small class="muted">Usa tu ubicación para que el piloto sepa a cuánto está y en cuánto llega.</small>
 
                     </div>
 
@@ -605,6 +614,7 @@
         <h2 class="section-title">Historial</h2>
 
         <div id="myServices"></div>
+        <p id="histSummary" class="muted" style="text-align:center;font-size:.85rem;margin:8px 0"></p>
 
         <a class="btn ghost" href="reclamos.html">
             RECLAMOS
