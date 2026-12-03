@@ -1,7 +1,7 @@
 {
   "name": "LANZEC MOTO EXPRESS",
   "short_name": "LANZEC",
-  "description": "Mototaxi y delivery en Juliaca",
+  "description": "Taxi moto y delivery en Perú",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

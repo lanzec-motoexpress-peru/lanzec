@@ -496,6 +496,15 @@
 
         <h1 id="welcome">Panel de administración</h1>
 
+        <div class="admin-tools" style="margin-bottom:8px">
+            <select id="cityFilter" aria-label="Ciudad">
+                <option value="">📍 Todas las ciudades</option>
+                <option value="juliaca">Juliaca</option>
+                <option value="sicuani">Sicuani</option>
+                <option value="espinar">Espinar</option>
+                <option value="puno">Puno</option>
+            </select>
+        </div>
         <div id="stats" class="grid three"></div>
 
         <div class="admin-tools">
@@ -566,7 +575,7 @@
     </main>
 
     <footer class="footer">
-        © 2026 LANZEC MOTO EXPRESS · Juliaca, Perú
+        © 2026 LANZEC MOTO EXPRESS · Perú
     </footer>
 
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4"></script>

@@ -4,6 +4,8 @@
   var C = window.LANZEC_CONFIG || {};
   var page = document.body.dataset.page;
   var sb = null;
+  var CITIES = { juliaca: 'Juliaca', sicuani: 'Sicuani', espinar: 'Espinar', puno: 'Puno' };
+  function myCity() { try { var c = localStorage.getItem('lanzecCity'); return CITIES[c] ? c : null; } catch (e) { return null; } }
 
   /* ---------- utilidades ---------- */
   var $ = function (s, r) { return (r || document).querySelector(s); };
@@ -16,7 +18,7 @@
   var pad = function (n) { return String(n).padStart(2, '0'); };
   var money = function (n) { return 'S/ ' + Number(n).toFixed(2); };
   var fdate = function (d) { return new Date(d).toLocaleString('es-PE', { dateStyle: 'short', timeStyle: 'short' }); };
-  var TYPE = { mototaxi: 'Mototaxi', delivery: 'Delivery' };
+  var TYPE = { mototaxi: 'Taxi moto', delivery: 'Delivery' };
   var ST = {
     requested: 'Recibiendo ofertas', accepted: 'Aceptado',
     in_progress: 'En curso', completed: 'Completado', cancelled: 'Cancelado'
@@ -338,6 +340,12 @@
 
   function regPage(role) {
     var f = $('#registerForm');
+    var city = myCity();
+    if (!city) { location.replace('index.html'); return; }
+    var chip = document.createElement('p');
+    chip.className = 'muted';
+    chip.innerHTML = '📍 Ciudad: <b>' + CITIES[city] + '</b> · <a href="index.html">cambiar</a>';
+    f.parentNode.insertBefore(chip, f);
     f.addEventListener('submit', function (e) {
       e.preventDefault();
       withBusy(f, async function () {
@@ -351,14 +359,14 @@
         var minAge = role === 'transporter' ? 18 : 15;
         if (!(age >= minAge && age <= 100)) throw new Error(role === 'transporter' ? 'Los pilotos deben ser mayores de 18 años.' : 'Debes tener al menos 15 años para registrarte.');
         if (!/^[0-9+\s-]{6,20}$/.test(v('phone'))) throw new Error('Ingresa un celular válido.');
-        var meta = { role: role, full_name: v('full_name'), age: age, dni: v('dni'), phone: v('phone') };
+        var meta = { role: role, full_name: v('full_name'), age: age, dni: v('dni'), phone: v('phone'), city: city };
         var file = null;
         if (role === 'transporter') {
           meta.motorcycle = v('motorcycle');
           meta.plate = v('plate').toUpperCase();
           meta.motorcycle_color = v('motorcycle_color');
           meta.service_types = d.getAll('service_types');
-          if (!meta.service_types.length) throw new Error('Selecciona Mototaxi, Delivery o ambos.');
+          if (!meta.service_types.length) throw new Error('Selecciona Taxi moto, Delivery o ambos.');
           file = f.profile_photo && f.profile_photo.files[0] ? f.profile_photo.files[0] : null;
           if (!file) throw new Error('Sube la foto de tu moto.');
           checkPhoto(file);
@@ -927,6 +935,18 @@
       ]);
       res.forEach(function (r) { if (r.error) throw r.error; });
       var pr = res[0].data, tp = res[1].data, su = res[2].data, sv = res[3].data, co = res[4].data, au = res[5].data, offs = res[6].data;
+      var CF = ($('#cityFilter') || {}).value || '';
+      if (CF) {
+        var cityMap = {};
+        pr.forEach(function (p) { cityMap[p.id] = p.city; });
+        pr = pr.filter(function (p) { return p.city === CF || p.role === 'admin'; });
+        tp = tp.filter(function (t) { return cityMap[t.user_id] === CF; });
+        su = su.filter(function (x) { return cityMap[x.user_id] === CF; });
+        sv = sv.filter(function (x) { return x.city === CF; });
+        co = co.filter(function (x) { return cityMap[x.user_id] === CF; });
+        var svIds = {}; sv.forEach(function (x) { svIds[x.id] = 1; });
+        offs = offs.filter(function (o) { return svIds[o.service_id]; });
+      }
       var RT = [];
       try { var rtr = await sb.from('ratings').select('service_id,transporter_id,stars').limit(5000); if (!rtr.error) RT = rtr.data || []; } catch (e) { }
       var ratingOf = {}, svRating = {};
@@ -1047,6 +1067,7 @@
         return '<div class="admin-row"><div class="urow">' + ph +
           '<div class="nm"><b>' + esc(p.full_name) + '</b></div><span class="pill">' + (SL[p.account_status] || esc(p.account_status)) + '</span></div>' +
           avTag(p) + (p.role === 'transporter' ? ratingTxt(p.id) : '') +
+          '<small>📍 ' + esc(CITIES[p.city] || 'Juliaca') + '</small>' +
           '<small>Cel ' + esc(p.phone) + ' · DNI ' + esc(p.dni) + ' · ' + esc(p.age) + ' años</small>' +
           '<small>' + esc(p.email) + '</small>' +
           (t ? '<small>' + esc(t.motorcycle) + ' · ' + esc(t.motorcycle_color) + ' · Placa ' + esc(t.plate) + '</small><small>' + esc((t.service_types || []).join(', ')) + '</small>' : '') +
@@ -1248,6 +1269,12 @@
     var firstTab = 'sec-transportistas';
     try { firstTab = sessionStorage.getItem('adminTab') || firstTab; } catch (e) { }
     showTab(firstTab);
+
+    try { var cf0 = localStorage.getItem('lanzecAdminCity'); if (cf0 && $('#cityFilter')) $('#cityFilter').value = cf0; } catch (e) { }
+    if ($('#cityFilter')) $('#cityFilter').addEventListener('change', function () {
+      try { localStorage.setItem('lanzecAdminCity', this.value); } catch (e) { }
+      load().catch(function (err) { notice(err.message, true); });
+    });
 
     await load();
 
