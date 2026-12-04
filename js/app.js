@@ -23,6 +23,21 @@
     requested: 'Recibiendo ofertas', accepted: 'Aceptado',
     in_progress: 'En curso', completed: 'Completado', cancelled: 'Cancelado'
   };
+  // ---- Google Maps (enlaces gratuitos, sin clave) ----
+  var MAPS_OK = /^https:\/\/(www\.google\.[a-z.]+\/maps|maps\.google\.[a-z.]+|maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/kgs)/i;
+  function cityTxt(s) { return (CITIES[s.city] || 'Juliaca') + ', Perú'; }
+  function mapsPickup(s) {
+    var d = (s.origin_lat != null && s.origin_lng != null) ? s.origin_lat + ',' + s.origin_lng : (s.origin || '') + ', ' + cityTxt(s);
+    return 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' + encodeURIComponent(d);
+  }
+  function mapsDest(s) {
+    if (s.dest_link && MAPS_OK.test(s.dest_link)) return s.dest_link;
+    return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent((s.destination || '') + ', ' + cityTxt(s));
+  }
+  function mapsBtns(s) {
+    return '<div class="actions"><a class="btn secondary small" target="_blank" rel="noopener" href="' + esc(mapsPickup(s)) + '">📍 Ir al recojo</a>' +
+      '<a class="btn secondary small" target="_blank" rel="noopener" href="' + esc(mapsDest(s)) + '">🏁 Ver destino</a></div>';
+  }
   var PANEL = { admin: 'admin.html', transporter: 'transportista.html', client: 'cliente.html' };
   var PLANS = {
     transporter: [
@@ -269,7 +284,9 @@
       var b = e.target.closest('button[data-act]');
       if (!b) return;
       var a = b.dataset.act;
-      if (CONFIRM[a] && !confirm(CONFIRM[a])) return;
+      var cmsg = (a === 'cancel' && page === 'transporter')
+        ? '¿Cancelar este servicio? La solicitud volverá a los demás pilotos y tú no podrás tomarla otra vez.' : CONFIRM[a];
+      if (CONFIRM[a] && !confirm(cmsg)) return;
       b.disabled = true;
       try {
         await ACTIONS[a](b);
@@ -315,6 +332,18 @@
   async function homePage() {
     var s = await session();
     if (s) { var p = await myProfile(s.user.id); adaptNav(p); }
+  }
+
+  // Inicio (elegir ciudad): si ya hay sesión iniciada, entra directo a su panel
+  async function chooserPage() {
+    try {
+      var s = await session();
+      if (s) {
+        var p = await myProfile(s.user.id);
+        if (p && PANEL[p.role]) { location.replace(PANEL[p.role]); return; }
+      }
+    } catch (e) { }
+    document.documentElement.style.visibility = '';
   }
 
   async function loginPage() {
@@ -490,7 +519,8 @@
         return '<div class="row" style="margin-top:10px;flex-wrap:wrap"><div style="display:flex;gap:10px;align-items:center">' +
           (o.photo_path ? '<img alt="Foto de ' + esc(o.transporter_name) + '" title="Toca para ver la foto" data-zoom="' + esc(photoUrl(o.photo_path)) + '" data-caption="' + esc(o.transporter_name) + '" src="' + esc(photoUrl(o.photo_path)) + '" style="width:56px;height:56px;border-radius:50%;object-fit:cover;border:2px solid var(--cyan);cursor:zoom-in">' : '') +
           '<div><b>' + esc(o.transporter_name) + '</b>' + (i === 0 && list.length > 1 ? ' <span class="badge">Mejor precio</span>' : '') +
-          '<br><small class="muted">' + esc(o.motorcycle || '') + ' · ' + esc(o.color || '') + '</small></div></div>' +
+          '<br><small class="muted">' + esc(o.motorcycle || '') + ' · ' + esc(o.color || '') + '</small>' +
+          '<br><small>' + (o.total_ratings ? '<span style="color:#ffd24a">★</span> <b>' + Number(o.avg_stars).toFixed(1) + '</b> (' + o.total_ratings + ')' : '<span class="muted">⭐ Nuevo</span>') + '</small></div></div>' +
           '<div style="display:flex;gap:10px;align-items:center"><strong style="font-size:1.3rem;color:var(--cyan)">' + money(o.price) +
           '</strong><button class="btn small" data-act="accept-offer" data-offer="' + o.offer_id + '" data-id="' + o.service_id + '">Aceptar</button></div></div>';
       }).join('') + '</div>';
@@ -512,7 +542,8 @@
       }
       return '<div class="service-card"><div class="row"><span class="pill">' + TYPE[s.service_type] + '</span><span class="pill">' + ST[s.status] + '</span></div>' +
         '<p><b>' + place(s.origin) + '</b>' + (s.origin_reference ? ' <span class="muted">(' + esc(s.origin_reference) + ')</span>' : '') +
-        '<br>→ ' + esc(s.destination) + '</p>' +
+        '<br>→ ' + esc(s.destination) + (s.dest_reference ? ' <span class="muted">(' + esc(s.dest_reference) + ')</span>' : '') + '</p>' +
+        (s.status === 'requested' && s.returns_count > 0 ? '<p class="note">⚠️ El piloto canceló. Tu solicitud sigue activa y estamos buscando otro piloto.</p>' : '') +
         '<p>⏰ Para: <b>' + whenText(s) + '</b></p>' + etaHtml + rateHtml +
         '<p>' + (s.status === 'requested' ? 'Tu precio propuesto' : 'Precio acordado') + ': <b>' + money(s.final_price || s.proposed_price) + '</b> · Pago: ' + esc(s.payment_method) + '</p>' +
         (s.note ? '<p class="muted">' + esc(s.note) + '</p>' : '') +
@@ -524,7 +555,8 @@
     var refresh = poll(async function (force) {
       var r = await sb.from('services').select('*').eq('client_id', g.user.id).order('created_at', { ascending: false }).limit(50);
       if (r.error) throw r.error;
-      var of = await sb.rpc('client_offers');
+      var of = await sb.rpc('client_offers_v2');
+      if (of.error) of = await sb.rpc('client_offers');
       if (of.error) throw of.error;
       var byS = {};
       (of.data || []).forEach(function (o) { (byS[o.service_id] = byS[o.service_id] || []).push(o); });
@@ -539,8 +571,8 @@
         var rr = await sb.from('ratings').select('service_id,stars').eq('client_id', g.user.id);
         if (!rr.error) { ratedMap = {}; (rr.data || []).forEach(function (x) { ratedMap[x.service_id] = x.stars; }); }
       } catch (e) { }
-      var sig = JSON.stringify(r.data.map(function (s) { return [s.id, s.status, s.final_price, s.eta_min]; })) +
-        JSON.stringify((of.data || []).map(function (o) { return [o.offer_id, o.price]; })) + contacts.size +
+      var sig = JSON.stringify(r.data.map(function (s) { return [s.id, s.status, s.final_price, s.eta_min, s.returns_count]; })) +
+        JSON.stringify((of.data || []).map(function (o) { return [o.offer_id, o.price, o.avg_stars]; })) + contacts.size +
         JSON.stringify(ratedMap) + histF;
       if (sig === lastSig && !force) return;
       lastSig = sig;
@@ -578,12 +610,18 @@
           client_id: g.user.id, service_type: d.get('service_type'),
           origin: String(d.get('origin')).trim(), origin_reference: String(d.get('origin_reference') || '').trim() || null,
           destination: String(d.get('destination')).trim(), payment_method: d.get('payment_method'),
+          dest_reference: String(d.get('dest_reference') || '').trim() || null,
+          dest_link: String(d.get('dest_link') || '').trim() || null,
           note: String(d.get('note') || '').trim() || null, proposed_price: price, needed_at: needed
         };
+        if (row.dest_link && !MAPS_OK.test(row.dest_link)) throw new Error('El enlace del destino debe ser de Google Maps (por ejemplo maps.app.goo.gl/…).');
         var rowGps = Object.assign({}, row);
         if (gps) { rowGps.origin_lat = gps.lat; rowGps.origin_lng = gps.lng; }
         var r = await sb.from('services').insert(rowGps);
-        if (r.error && gps && /origin_lat|origin_lng|column/i.test(r.error.message)) r = await sb.from('services').insert(row);
+        if (r.error && /dest_reference|dest_link|origin_lat|origin_lng|column/i.test(r.error.message)) {
+          var row2 = Object.assign({}, row); delete row2.dest_reference; delete row2.dest_link;
+          r = await sb.from('services').insert(row2);
+        }
         if (r.error) {
           if (/row-level security/i.test(r.error.message))
             throw new Error('No se pudo enviar: ya tienes otra solicitud en espera (acéptala o cancélala primero).');
@@ -782,11 +820,12 @@
       var has = mo && mo.status === 'pending';
       return '<div class="service-card"><div class="row"><span class="pill">' + TYPE[s.service_type] + '</span><b>' + money(s.proposed_price) + '</b></div>' +
         '<p><b>' + place(s.origin) + '</b>' + (s.origin_reference ? ' <span class="muted">(' + esc(s.origin_reference) + ')</span>' : '') +
-        '<br>→ ' + esc(s.destination) + '</p>' +
+        '<br>→ ' + esc(s.destination) + (s.dest_reference ? ' <span class="muted">(' + esc(s.dest_reference) + ')</span>' : '') + '</p>' +
         '<p>⏰ Para: <b>' + whenText(s) + '</b></p>' +
         '<p class="muted">' + (loc && s.origin_lat != null ? 'A <b>' + kmTxt(haversineKm(loc.lat, loc.lng, s.origin_lat, s.origin_lng)) + '</b> de ti' : 'Distancia no disponible') + '</p>' +
         '<p class="muted">Cliente: ' + esc(s.client_name || '—') + ' · Pago: ' + esc(s.payment_method) + '</p>' +
         (s.note ? '<p class="muted">' + esc(s.note) + '</p>' : '') +
+        mapsBtns(s) +
         (has ? '<p>Tu oferta: <b>' + money(mo.price) + '</b> · esperando que el cliente elija.</p>' : '') +
         '<div class="actions"><button class="btn small" data-act="accept" data-id="' + s.id + '">Aceptar ' + money(s.proposed_price) + '</button></div>' +
         '<div class="actions"><input type="number" min="0.5" max="500" step="0.5" placeholder="Tu oferta S/" style="max-width:170px" aria-label="Tu oferta">' +
@@ -803,7 +842,8 @@
         acts = '<button class="btn small" data-act="finish" data-id="' + s.id + '">Finalizar servicio</button>';
       return '<div class="service-card"><div class="row"><span class="pill">' + TYPE[s.service_type] + '</span><span class="pill">' + ST[s.status] + '</span></div>' +
         '<p><b>' + place(s.origin) + '</b>' + (s.origin_reference ? ' <span class="muted">(' + esc(s.origin_reference) + ')</span>' : '') +
-        '<br>→ ' + esc(s.destination) + '</p>' +
+        '<br>→ ' + esc(s.destination) + (s.dest_reference ? ' <span class="muted">(' + esc(s.dest_reference) + ')</span>' : '') + '</p>' +
+        (s.status === 'accepted' || s.status === 'in_progress' ? mapsBtns(s) : '') +
         '<p>⏰ Para: <b>' + whenText(s) + '</b></p>' +
         (s.status === 'completed' ? '<p class="rate">' + (ratedMap[s.id] ? 'Calificación: ' + starsTxt(ratedMap[s.id]) : '<span class="muted">Sin calificar</span>') + '</p>' : '') +
         '<p>Precio: <b>' + money(s.final_price || s.proposed_price) + '</b> · Pago: ' + esc(s.payment_method) + '</p>' +
@@ -812,8 +852,35 @@
         (acts ? '<div class="actions">' + acts + '</div>' : '') + '</div>';
     }
 
+    var incomeT = 0;
+    async function loadIncome() {
+      incomeT = Date.now();
+      var box2 = $('#incomeCard'); if (!box2) return;
+      try {
+        var L = new Date(Date.now() - 5 * 3600e3);                       // reloj de Lima
+        var d0 = Date.UTC(L.getUTCFullYear(), L.getUTCMonth(), L.getUTCDate()) + 5 * 3600e3;
+        var dow = (L.getUTCDay() + 6) % 7;                               // lunes = 0
+        var wk0 = d0 - dow * 864e5;
+        var mo0 = Date.UTC(L.getUTCFullYear(), L.getUTCMonth(), 1) + 5 * 3600e3;
+        var r = await sb.from('services').select('final_price,proposed_price,updated_at')
+          .eq('transporter_id', uid).eq('status', 'completed').gte('updated_at', new Date(Math.min(mo0, wk0)).toISOString()).limit(2000);
+        if (r.error) throw r.error;
+        var t = { d: [0, 0], w: [0, 0], m: [0, 0] };
+        (r.data || []).forEach(function (x) {
+          var ts = new Date(x.updated_at).getTime(), v = Number(x.final_price || x.proposed_price || 0);
+          if (ts >= d0) { t.d[0] += v; t.d[1]++; }
+          if (ts >= wk0) { t.w[0] += v; t.w[1]++; }
+          if (ts >= mo0) { t.m[0] += v; t.m[1]++; }
+        });
+        var cell = function (lbl, a) { return '<div class="stat" style="padding:8px 6px;text-align:center"><b style="font-size:1.1rem">' + money(a[0]) + '</b><span style="font-size:.75rem">' + lbl + '<br>' + a[1] + ' serv.</span></div>'; };
+        box2.innerHTML = '<div class="arow"><b>💰 Mis ingresos</b> <small class="muted">servicios completados</small></div>' +
+          '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:8px">' + cell('Hoy', t.d) + cell('Semana', t.w) + cell('Mes', t.m) + '</div>';
+      } catch (e) { box2.style.display = 'none'; }
+    }
+
     var lastSig = '';
     var refresh = poll(async function (force) {
+      if (force || Date.now() - incomeT > 45000) loadIncome();
       await loadAvail();
       var r = await sb.from('services').select('*').order('created_at', { ascending: false }).limit(100);
       if (r.error) throw r.error;
@@ -947,6 +1014,7 @@
         var svIds = {}; sv.forEach(function (x) { svIds[x.id] = 1; });
         offs = offs.filter(function (o) { return svIds[o.service_id]; });
       }
+      var U0 = {}; pr.forEach(function (p) { U0[p.id] = 1; });
       var RT = [];
       try { var rtr = await sb.from('ratings').select('service_id,transporter_id,stars').limit(5000); if (!rtr.error) RT = rtr.data || []; } catch (e) { }
       var ratingOf = {}, svRating = {};
@@ -954,16 +1022,19 @@
         var o = ratingOf[x.transporter_id] || (ratingOf[x.transporter_id] = { sum: 0, n: 0 });
         o.sum += x.stars; o.n++; svRating[x.service_id] = x.stars;
       });
-      var cDone = {}, cCanc = {};
+      var DC = [];
+      try { var dcr = await sb.from('service_declines').select('transporter_id').limit(5000); if (!dcr.error) DC = dcr.data || []; } catch (e) { }
+      var cDone = {}, cCanc = {}, cEarn = {};
+      DC.forEach(function (x) { if (U0[x.transporter_id]) cCanc[x.transporter_id] = (cCanc[x.transporter_id] || 0) + 1; });
       sv.forEach(function (x) {
         if (!x.transporter_id) return;
-        if (x.status === 'completed') cDone[x.transporter_id] = (cDone[x.transporter_id] || 0) + 1;
+        if (x.status === 'completed') { cDone[x.transporter_id] = (cDone[x.transporter_id] || 0) + 1; cEarn[x.transporter_id] = (cEarn[x.transporter_id] || 0) + Number(x.final_price || x.proposed_price || 0); }
         if (x.status === 'cancelled') cCanc[x.transporter_id] = (cCanc[x.transporter_id] || 0) + 1;
       });
       var ratingTxt = function (id) {
         var o = ratingOf[id];
         return '<small>' + (o ? starsTxt(Math.round(o.sum / o.n)) + ' ' + (o.sum / o.n).toFixed(1) + ' (' + o.n + ' calificaciones)' : 'Sin calificaciones aún') +
-          ' · Completados ' + (cDone[id] || 0) + ' · Cancelados ' + (cCanc[id] || 0) + '</small>';
+          ' · Completados ' + (cDone[id] || 0) + ' · Cancelados ' + (cCanc[id] || 0) + '</small><small>💰 Ganado: <b>' + money(cEarn[id] || 0) + '</b></small>';
       };
       var offCount = {};
       offs.forEach(function (o) { if (o.status === 'pending') offCount[o.service_id] = (offCount[o.service_id] || 0) + 1; });
@@ -1292,6 +1363,76 @@
     setInterval(autoLoad, 60000);
   }
 
+
+  /* =====================================================================
+     REPORTES (solo administrador)
+     ===================================================================== */
+  async function reportsPage() {
+    var g = await guard(['admin']);
+    if (!g) return;
+    adaptNav(g.profile);
+    async function load() {
+      var days = parseInt($('#repDays').value, 10) || 30, CF = $('#repCity').value;
+      var since = new Date(Date.now() - days * 864e5).toISOString();
+      var q = sb.from('services').select('id,city,status,transporter_id,final_price,proposed_price,created_at,updated_at').gte('created_at', since).order('created_at', { ascending: false }).limit(5000);
+      if (CF) q = q.eq('city', CF);
+      var r = await q; if (r.error) throw r.error;
+      var sv = r.data || [];
+      var ids = {}; sv.forEach(function (x) { if (x.transporter_id) ids[x.transporter_id] = 1; });
+      var names = {}, ratings = {};
+      var idList = Object.keys(ids);
+      if (idList.length) {
+        var pr = await sb.from('profiles').select('id,full_name,city').in('id', idList);
+        (pr.data || []).forEach(function (p) { names[p.id] = p; });
+        var rt = await sb.rpc('pilot_ratings', { p_ids: idList });
+        (rt.data || []).forEach(function (x) { ratings[x.user_id] = x; });
+      }
+      var price = function (x) { return Number(x.final_price || x.proposed_price || 0); };
+      var done = sv.filter(function (x) { return x.status === 'completed'; });
+      var canc = sv.filter(function (x) { return x.status === 'cancelled'; });
+      var income = done.reduce(function (a, x) { return a + price(x); }, 0);
+      var tiles = [[sv.length, 'Servicios pedidos'], [done.length, 'Completados'], [canc.length, 'Cancelados'], [money(income), 'Ingreso acordado'], [idList.length, 'Pilotos con servicios'],
+        [sv.length ? Math.round(done.length * 100 / sv.length) + '%' : '—', 'Completados / pedidos']];
+      $('#repStats').innerHTML = tiles.map(function (t) { return '<div class="stat"><b>' + t[0] + '</b><span>' + t[1] + '</span></div>'; }).join('');
+
+      // por día (hora de Lima)
+      var dayKey = function (iso) { return new Date(new Date(iso).getTime() - 5 * 3600e3).toISOString().slice(0, 10); };
+      var byDay = {}; sv.forEach(function (x) { var k = dayKey(x.created_at); byDay[k] = (byDay[k] || 0) + 1; });
+      var keys = []; for (var i = 0; i < Math.min(days, 31); i++) keys.push(dayKey(new Date(Date.now() - i * 864e5).toISOString()));
+      var mx = Math.max(1, Math.max.apply(null, keys.map(function (k) { return byDay[k] || 0; })));
+      $('#repDay').innerHTML = keys.map(function (k) {
+        var n = byDay[k] || 0, d = k.slice(8, 10) + '/' + k.slice(5, 7);
+        return '<div class="bar"><span>' + d + '</span><i style="width:' + Math.max(1, n * 100 / mx) + '%;opacity:' + (n ? 1 : .15) + '"></i><b>' + n + '</b></div>';
+      }).join('') + (days > 31 ? '<small class="muted">Se muestran los últimos 31 días.</small>' : '');
+
+      // por ciudad
+      var cities = ['juliaca', 'sicuani', 'espinar', 'puno'];
+      $('#repCities').innerHTML = '<table class="rep"><tr><th>Ciudad</th><th class="n">Pedidos</th><th class="n">Completados</th><th class="n">Ingreso</th></tr>' +
+        cities.map(function (c) {
+          var a = sv.filter(function (x) { return x.city === c; }), d = a.filter(function (x) { return x.status === 'completed'; });
+          return '<tr><td>' + CITIES[c] + '</td><td class="n">' + a.length + '</td><td class="n">' + d.length + '</td><td class="n">' + money(d.reduce(function (t, x) { return t + price(x); }, 0)) + '</td></tr>';
+        }).join('') + '</table>';
+
+      // pilotos
+      var agg = {};
+      sv.forEach(function (x) {
+        if (!x.transporter_id) return;
+        var o = agg[x.transporter_id] || (agg[x.transporter_id] = { n: 0, d: 0, inc: 0 });
+        o.n++; if (x.status === 'completed') { o.d++; o.inc += price(x); }
+      });
+      var top = Object.keys(agg).sort(function (a, b) { return agg[b].d - agg[a].d || agg[b].n - agg[a].n; }).slice(0, 15);
+      $('#repPilots').innerHTML = top.length ? '<table class="rep"><tr><th>Piloto</th><th class="n">Completados</th><th class="n">Ingreso</th><th class="n">Estrellas</th></tr>' +
+        top.map(function (id) {
+          var p = names[id] || {}, rt = ratings[id];
+          return '<tr><td>' + esc(p.full_name || '—') + '<br><small class="muted">' + esc(CITIES[p.city] || '') + '</small></td><td class="n">' + agg[id].d + '</td><td class="n">' + money(agg[id].inc) +
+            '</td><td class="n">' + (rt ? Number(rt.avg_stars).toFixed(1) + ' (' + rt.total + ')' : '—') + '</td></tr>';
+        }).join('') + '</table>' : '<div class="empty">Aún no hay servicios tomados en este período.</div>';
+    }
+    var run = function () { load().catch(function (e) { notice(friendly(e), true); }); };
+    $('#repCity').addEventListener('change', run); $('#repDays').addEventListener('change', run);
+    run();
+  }
+
   /* ---------- arranque ---------- */
   function start() {
     if (!window.supabase || !C.SUPABASE_URL || !C.SUPABASE_KEY || /PEGA_AQUI/.test(C.SUPABASE_KEY)) {
@@ -1308,11 +1449,11 @@
       location.href = 'index.html';
     });
     var routes = {
-      home: homePage, login: loginPage,
+      home: homePage, chooser: chooserPage, login: loginPage,
       'register-client': function () { return regPage('client'); },
       'register-transporter': function () { return regPage('transporter'); },
       subscription: subscriptionPage, client: clientPage, transporter: transporterPage,
-      admin: adminPage, complaints: complaintsPage
+      admin: adminPage, reports: reportsPage, complaints: complaintsPage
     };
     Promise.resolve((routes[page] || function () { })()).catch(function (e) { console.error(e); notice(friendly(e), true); });
   }
