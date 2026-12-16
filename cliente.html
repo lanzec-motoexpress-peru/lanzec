@@ -429,6 +429,12 @@
         .histbar { display: flex; gap: 6px; margin: 4px 0 8px }
         .histbar .hf { flex: 1; padding: 6px 4px; font-size: .78rem; border-radius: 10px; border: 1px solid #ffffff30; background: transparent; color: inherit; cursor: pointer }
         .histbar .hf.on { background: var(--cyan, #1fd1e0); color: #00121a; border-color: transparent; font-weight: 700 }
+        /* ===== v12: barra de estado ===== */
+        .steps { display: flex; gap: 2px; margin: 8px 0 4px }
+        .steps .st { flex: 1; text-align: center; font-size: .68rem; color: #8fa3ba; line-height: 1.2 }
+        .steps .st i { display: block; width: 22px; height: 22px; line-height: 22px; margin: 0 auto 3px; border-radius: 50%; background: #ffffff18; font-style: normal; font-weight: 700; font-size: .72rem }
+        .steps .st.done { color: #35d58a } .steps .st.done i { background: #35d58a; color: #00180d }
+        .steps .st.now { color: var(--cyan, #1fd1e0); font-weight: 700 } .steps .st.now i { background: var(--cyan, #1fd1e0); color: #00121a }
     </style>
 </head>
 
@@ -505,7 +511,7 @@
                     <div style="display:grid;gap:6px">
 
                         <label for="origin">
-                            Origen
+                            <span id="lblOrigin">Origen</span>
                             <span class="muted">
                                 (usa el botón de ubicación o escribe la dirección)
                             </span>
@@ -546,7 +552,7 @@
                     </label>
 
                     <label>
-                        Destino
+                        <span id="lblDest">Destino</span>
 
                         <input
                             name="destination"
@@ -557,6 +563,41 @@
                         <input name="dest_link" type="url" maxlength="500" placeholder="Enlace de Google Maps del destino (opcional)">
                     </label>
 
+                    <fieldset id="deliveryBox" style="display:none;grid-column:1/-1;border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:0">
+                        <legend>📦 Datos del paquete</legend>
+                        <div class="grid">
+                            <label>
+                                ¿Qué se envía?
+                                <input name="delivery_item" maxlength="120" placeholder="Ej. documentos, comida, caja pequeña">
+                            </label>
+                            <label>
+                                Tamaño
+                                <select name="delivery_size">
+                                    <option value="small">Pequeño (cabe en mochila)</option>
+                                    <option value="medium">Mediano</option>
+                                    <option value="large">Grande</option>
+                                </select>
+                            </label>
+                            <label>
+                                Nombre de quien recibe
+                                <input name="receiver_name" maxlength="80" placeholder="Nombre y apellido">
+                            </label>
+                            <label>
+                                Celular de quien recibe
+                                <input name="receiver_phone" type="tel" inputmode="tel" maxlength="15" placeholder="9XXXXXXXX">
+                            </label>
+                        </div>
+                        <div class="checkrow" style="margin-top:10px">
+                            <span>¿El piloto cobra al entregar?</span>
+                            <label><input type="radio" name="collect" value="no" checked> No</label>
+                            <label><input type="radio" name="collect" value="yes"> Sí</label>
+                        </div>
+                        <label id="collectAmt" style="display:none;margin-top:8px">
+                            Monto a cobrar (S/)
+                            <input name="collect_amount" type="number" min="1" max="5000" step="0.5" placeholder="Ej. 35">
+                        </label>
+                        <small class="muted">La app no maneja ese dinero. Es solo para que el piloto sepa cuánto cobrar.</small>
+                    </fieldset>
                     <fieldset style="grid-column:1/-1;border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:0">
                         <legend>¿Para cuándo lo necesitas?</legend>
 

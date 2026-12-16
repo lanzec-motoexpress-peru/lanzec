@@ -118,6 +118,7 @@
     var p = await myProfile(s.user.id);
     if (!p) { await sb.auth.signOut(); location.replace('login.html'); return null; }
     if (roles && roles.indexOf(p.role) < 0) { location.replace(PANEL[p.role]); return null; }
+    me = p;
     return { user: s.user, profile: p };
   }
   function statusBlock(p) {
@@ -214,12 +215,40 @@
     if (d.length === 9) d = '51' + d;
     return 'https://wa.me/' + d;
   }
-  function contactHtml(c) {
+  var me = null;                                   // perfil de quien está viendo el panel
+  function codeOf(s) { return s && s.code_num ? 'LZ-' + s.code_num : ''; }
+  function codeTag(s) { var c = codeOf(s); return c ? '<span class="pill" style="font-weight:700">' + c + '</span> ' : ''; }
+  function firstName(n) { return String(n || '').trim().split(/\s+/)[0] || ''; }
+  function waMsg(c, s, who) {
+    var code = codeOf(s), tx;
+    if (who === 'client') {          // el cliente le escribe al piloto
+      tx = 'Hola ' + firstName(c.name) + ' 👋, soy ' + firstName(me && me.full_name) + ', tu cliente' + (code ? ' del servicio ' + code : '') + '.\n' +
+        '📍 Recojo: ' + s.origin + (s.origin_reference ? ' (' + s.origin_reference + ')' : '') + '\n' +
+        '🏁 Destino: ' + s.destination + (s.dest_reference ? ' (' + s.dest_reference + ')' : '') + '\n' +
+        '¿Ya vienes en camino?';
+    } else {                         // el piloto le escribe al cliente
+      tx = 'Hola ' + firstName(c.name) + ' 👋, soy ' + firstName(me && me.full_name) + ', tu piloto de LANZEC' + (code ? ' (servicio ' + code + ')' : '') + '.\n' +
+        'Voy en una moto ' + [(me && me.motorcycle) || '', (me && me.motorcycle_color) || ''].join(' ').trim() +
+        ((me && me.plate) ? ', placa ' + me.plate : '') + '.\nEstoy en camino a tu ubicación 🏍️';
+    }
+    return tx;
+  }
+  function waBtn(phone, text) {
+    return '<a class="btn small" target="_blank" rel="noopener" href="' + waLink(phone) + '?text=' + encodeURIComponent(text) + '">💬 Escribir por WhatsApp</a>';
+  }
+  function contactHtml(c, s, who) {
     if (!c) return '';
+    var live_ = s && ['accepted', 'in_progress'].indexOf(s.status) >= 0;
     var tel = String(c.phone || '').replace(/[^\d+]/g, '');
-    return '<p><b>' + esc(c.name) + '</b> · <a href="tel:' + esc(tel) + '">' + esc(c.phone) +
-      '</a> · <a target="_blank" rel="noopener" href="' + waLink(c.phone) + '">WhatsApp</a></p>' +
+    var h = '<p><b>' + esc(c.name) + '</b> · <a href="tel:' + esc(tel) + '">' + esc(c.phone) + '</a></p>' +
       (c.plate ? '<p class="muted">Moto: ' + esc(c.motorcycle) + ' · ' + esc(c.color) + ' · Placa ' + esc(c.plate) + '</p>' : '');
+    if (live_ && s) h += '<div class="actions">' + waBtn(c.phone, waMsg(c, s, who)) + '</div>';
+    else h += '<p><a target="_blank" rel="noopener" href="' + waLink(c.phone) + '">WhatsApp</a></p>';
+    if (c.receiver_name && live_) {
+      var rt = String(c.receiver_phone || '').replace(/[^\d+]/g, '');
+      h += '<p class="muted">📦 Recibe: <b>' + esc(c.receiver_name) + '</b> · <a href="tel:' + esc(rt) + '">' + esc(c.receiver_phone) + '</a> · <a target="_blank" rel="noopener" href="' + waLink(c.receiver_phone) + '">WhatsApp</a></p>';
+    }
+    return h;
   }
   var contacts = new Map();
   async function loadContacts(list) {
@@ -227,9 +256,27 @@
       return ['accepted', 'in_progress', 'completed'].indexOf(s.status) >= 0 && !contacts.has(s.id);
     });
     await Promise.all(need.map(async function (s) {
-      var r = await sb.rpc('service_contact', { p_id: s.id });
+      var r = null;
+      if (s.status !== 'completed') r = await sb.rpc('service_contact_v2', { p_service: s.id });
+      if (!r || r.error || !r.data) r = await sb.rpc('service_contact', { p_id: s.id });
       if (!r.error && r.data) contacts.set(s.id, r.data);
     }));
+  }
+  function deliveryInfo(s) {
+    if (s.service_type !== 'delivery' || !s.delivery_item) return '';
+    var sz = { small: 'pequeño', medium: 'mediano', large: 'grande' }[s.delivery_size] || '';
+    return '<p>📦 <b>' + esc(s.delivery_item) + '</b>' + (sz ? ' · ' + sz : '') +
+      (s.collect_amount > 0 ? '<br>💵 Cobrar al entregar: <b>' + money(s.collect_amount) + '</b>' : '') + '</p>';
+  }
+  var STEPS = ['Ofertas', 'Aceptado', 'En camino', 'En curso', 'Listo'];
+  function stepBar(s) {
+    var i = s.status === 'requested' || s.status === 'countered' ? 0
+      : s.status === 'accepted' ? (s.eta_min != null ? 2 : 1)
+      : s.status === 'in_progress' ? 3 : s.status === 'completed' ? 4 : -1;
+    if (i < 0) return '';
+    return '<div class="steps" aria-label="Estado del servicio">' + STEPS.map(function (t, k) {
+      return '<span class="st' + (k < i ? ' done' : k === i ? ' now' : '') + '"><i>' + (k < i ? '✓' : (k + 1)) + '</i>' + t + '</span>';
+    }).join('') + '</div>';
   }
 
   /* ---------- estrellas, distancia y conteos (v7) ---------- */
@@ -464,7 +511,10 @@
           'Nombre: ' + p.full_name + '\nDNI: ' + p.dni + '\nCelular: ' + p.phone + '\nCorreo: ' + p.email + '\nTipo de cuenta: ' + 'Piloto' +
           '\nSolicitud: ' + String(id).slice(0, 8) + '\nAdjunto mi captura de pago de Yape' +
           (p.role === 'transporter' ? ' y la foto del frente de mi DNI.' : '.');
-        var url = 'https://wa.me/' + (C.WHATSAPP || '') + '?text=' + encodeURIComponent(msg);
+        var ac = null;
+        try { var ar = await sb.rpc('activation_contact'); if (!ar.error && ar.data && ar.data.phone) ac = ar.data; } catch (e) { /* sin administrador marcado: se usa el número general */ }
+        msg += '\nCiudad: ' + (CITIES[p.city] || p.city || '');
+        var url = (ac ? waLink(ac.phone) : 'https://wa.me/' + (C.WHATSAPP || '')) + '?text=' + encodeURIComponent(msg);
         var box = $('#waBox');
         if (!box) { box = document.createElement('div'); box.id = 'waBox'; box.className = 'card'; form.parentNode.appendChild(box); }
         box.innerHTML = '<p>✅ Solicitud registrada. Abre WhatsApp y adjunta manualmente tu captura de pago' +
@@ -540,15 +590,16 @@
             return '<button type="button" class="rate-btn" data-act="rate" data-id="' + s.id + '" data-stars="' + n + '" aria-label="' + n + ' estrellas">☆</button>';
           }).join('') + '</p>';
       }
-      return '<div class="service-card"><div class="row"><span class="pill">' + TYPE[s.service_type] + '</span><span class="pill">' + ST[s.status] + '</span></div>' +
+      return '<div class="service-card"><div class="row"><span>' + codeTag(s) + '<span class="pill">' + TYPE[s.service_type] + '</span></span><span class="pill">' + ST[s.status] + '</span></div>' +
+        stepBar(s) +
         '<p><b>' + place(s.origin) + '</b>' + (s.origin_reference ? ' <span class="muted">(' + esc(s.origin_reference) + ')</span>' : '') +
-        '<br>→ ' + esc(s.destination) + (s.dest_reference ? ' <span class="muted">(' + esc(s.dest_reference) + ')</span>' : '') + '</p>' +
+        '<br>→ ' + esc(s.destination) + (s.dest_reference ? ' <span class="muted">(' + esc(s.dest_reference) + ')</span>' : '') + '</p>' + deliveryInfo(s) +
         (s.status === 'requested' && s.returns_count > 0 ? '<p class="note">⚠️ El piloto canceló. Tu solicitud sigue activa y estamos buscando otro piloto.</p>' : '') +
         '<p>⏰ Para: <b>' + whenText(s) + '</b></p>' + etaHtml + rateHtml +
         '<p>' + (s.status === 'requested' ? 'Tu precio propuesto' : 'Precio acordado') + ': <b>' + money(s.final_price || s.proposed_price) + '</b> · Pago: ' + esc(s.payment_method) + '</p>' +
         (s.note ? '<p class="muted">' + esc(s.note) + '</p>' : '') +
         (s.status === 'requested' ? offersHtml(offers) : '') +
-        (c ? '<div class="details">' + contactHtml(c) + '</div>' : '') +
+        (c ? '<div class="details">' + contactHtml(c, s, 'client') + '</div>' : '') +
         '<small class="muted">' + fdate(s.created_at) + '</small>' +
         (actions ? '<div class="actions">' + actions + '</div>' : '') + '</div>';
     }
@@ -595,6 +646,16 @@
     });
     live(['services'], function () { refresh(); });
 
+    function syncType() {
+      var del = f.elements.service_type && f.elements.service_type.value === 'delivery';
+      var bx = $('#deliveryBox'); if (bx) bx.style.display = del ? '' : 'none';
+      var lo = $('#lblOrigin'), ld = $('#lblDest'), co = $('#collectAmt');
+      if (lo) lo.textContent = del ? 'Dónde recoger el paquete' : 'Origen';
+      if (ld) ld.textContent = del ? 'Dónde entregar' : 'Destino';
+      if (co) co.style.display = f.elements.collect && f.elements.collect.value === 'yes' ? '' : 'none';
+    }
+    f.addEventListener('change', function (e) { if (e.target.name === 'service_type' || e.target.name === 'collect') syncType(); });
+    syncType();
     f.addEventListener('submit', function (e) {
       e.preventDefault();
       withBusy(f, async function () {
@@ -606,6 +667,17 @@
         var needed = null, w = d.get('when');
         if (w === 'in30') needed = new Date(Date.now() + 30 * 6e4).toISOString();
         else if (w === 'other') needed = limaIso(d.get('when_day'), d.get('when_time'));
+        var isDel = d.get('service_type') === 'delivery', del = null;
+        if (isDel) {
+          var item = String(d.get('delivery_item') || '').trim();
+          var rn = String(d.get('receiver_name') || '').trim(), rp = String(d.get('receiver_phone') || '').replace(/[^\d+]/g, '');
+          if (!item) throw new Error('Escribe qué se envía.');
+          if (!rn) throw new Error('Escribe el nombre de quien recibe.');
+          if (rp.replace(/\D/g, '').length < 9) throw new Error('Escribe el celular de quien recibe (9 dígitos).');
+          var ca = d.get('collect') === 'yes' ? parseFloat(d.get('collect_amount')) : 0;
+          if (d.get('collect') === 'yes' && !(ca > 0 && ca <= 5000)) throw new Error('Escribe el monto a cobrar al entregar (hasta S/ 5000).');
+          del = { delivery_item: item, delivery_size: d.get('delivery_size') || 'small', collect_amount: ca || 0, rn: rn, rp: rp };
+        }
         var row = {
           client_id: g.user.id, service_type: d.get('service_type'),
           origin: String(d.get('origin')).trim(), origin_reference: String(d.get('origin_reference') || '').trim() || null,
@@ -617,20 +689,25 @@
         if (row.dest_link && !MAPS_OK.test(row.dest_link)) throw new Error('El enlace del destino debe ser de Google Maps (por ejemplo maps.app.goo.gl/…).');
         var rowGps = Object.assign({}, row);
         if (gps) { rowGps.origin_lat = gps.lat; rowGps.origin_lng = gps.lng; }
-        var r = await sb.from('services').insert(rowGps);
-        if (r.error && /dest_reference|dest_link|origin_lat|origin_lng|column/i.test(r.error.message)) {
+        if (del) { rowGps.delivery_item = del.delivery_item; rowGps.delivery_size = del.delivery_size; rowGps.collect_amount = del.collect_amount; }
+        var r = await sb.from('services').insert(rowGps).select('id').maybeSingle();
+        if (r.error && /dest_reference|dest_link|origin_lat|origin_lng|column/i.test(r.error.message) && !del) {
           var row2 = Object.assign({}, row); delete row2.dest_reference; delete row2.dest_link;
-          r = await sb.from('services').insert(row2);
+          r = await sb.from('services').insert(row2).select('id').maybeSingle();
         }
         if (r.error) {
           if (/row-level security/i.test(r.error.message))
             throw new Error('No se pudo enviar: ya tienes otra solicitud en espera (acéptala o cancélala primero).');
           throw r.error;
         }
-        notice('Solicitud enviada. Espera la respuesta de un piloto.');
+        if (del && r.data && r.data.id) {
+          var rr = await sb.from('service_receivers').insert({ service_id: r.data.id, receiver_name: del.rn, receiver_phone: del.rp });
+          if (rr.error) notice('Solicitud enviada, pero no se guardó quién recibe. Avísalo al piloto por WhatsApp.', true);
+          else notice('Solicitud enviada. Espera la respuesta de un piloto.');
+        } else notice('Solicitud enviada. Espera la respuesta de un piloto.');
         gps = null;
         f.reset();
-        syncWhen();
+        syncWhen(); syncType();
         lastSig = '';
         await refresh(true);
       });
@@ -650,6 +727,7 @@
 
     var tp = await sb.from('transporter_profiles').select('*').eq('user_id', uid).maybeSingle();
     var t = tp.data;
+    if (t && me) { me.motorcycle = t.motorcycle; me.plate = t.plate; me.motorcycle_color = t.motorcycle_color; }
     if (t && $('#motoLine')) $('#motoLine').textContent = [t.motorcycle, t.plate, t.motorcycle_color].filter(Boolean).join(' · ');
     enablePhotoZoom();
     var avatar = null;
@@ -818,9 +896,9 @@
 
     function availCard(s, mo) {
       var has = mo && mo.status === 'pending';
-      return '<div class="service-card"><div class="row"><span class="pill">' + TYPE[s.service_type] + '</span><b>' + money(s.proposed_price) + '</b></div>' +
+      return '<div class="service-card"><div class="row"><span>' + codeTag(s) + '<span class="pill">' + TYPE[s.service_type] + '</span></span><b>' + money(s.proposed_price) + '</b></div>' +
         '<p><b>' + place(s.origin) + '</b>' + (s.origin_reference ? ' <span class="muted">(' + esc(s.origin_reference) + ')</span>' : '') +
-        '<br>→ ' + esc(s.destination) + (s.dest_reference ? ' <span class="muted">(' + esc(s.dest_reference) + ')</span>' : '') + '</p>' +
+        '<br>→ ' + esc(s.destination) + (s.dest_reference ? ' <span class="muted">(' + esc(s.dest_reference) + ')</span>' : '') + '</p>' + deliveryInfo(s) +
         '<p>⏰ Para: <b>' + whenText(s) + '</b></p>' +
         '<p class="muted">' + (loc && s.origin_lat != null ? 'A <b>' + kmTxt(haversineKm(loc.lat, loc.lng, s.origin_lat, s.origin_lng)) + '</b> de ti' : 'Distancia no disponible') + '</p>' +
         '<p class="muted">Cliente: ' + esc(s.client_name || '—') + ' · Pago: ' + esc(s.payment_method) + '</p>' +
@@ -840,15 +918,15 @@
           '<button class="btn danger small" data-act="cancel" data-id="' + s.id + '">Cancelar</button>';
       if (s.status === 'in_progress')
         acts = '<button class="btn small" data-act="finish" data-id="' + s.id + '">Finalizar servicio</button>';
-      return '<div class="service-card"><div class="row"><span class="pill">' + TYPE[s.service_type] + '</span><span class="pill">' + ST[s.status] + '</span></div>' +
+      return '<div class="service-card"><div class="row"><span>' + codeTag(s) + '<span class="pill">' + TYPE[s.service_type] + '</span></span><span class="pill">' + ST[s.status] + '</span></div>' +
         '<p><b>' + place(s.origin) + '</b>' + (s.origin_reference ? ' <span class="muted">(' + esc(s.origin_reference) + ')</span>' : '') +
-        '<br>→ ' + esc(s.destination) + (s.dest_reference ? ' <span class="muted">(' + esc(s.dest_reference) + ')</span>' : '') + '</p>' +
+        '<br>→ ' + esc(s.destination) + (s.dest_reference ? ' <span class="muted">(' + esc(s.dest_reference) + ')</span>' : '') + '</p>' + deliveryInfo(s) +
         (s.status === 'accepted' || s.status === 'in_progress' ? mapsBtns(s) : '') +
         '<p>⏰ Para: <b>' + whenText(s) + '</b></p>' +
         (s.status === 'completed' ? '<p class="rate">' + (ratedMap[s.id] ? 'Calificación: ' + starsTxt(ratedMap[s.id]) : '<span class="muted">Sin calificar</span>') + '</p>' : '') +
         '<p>Precio: <b>' + money(s.final_price || s.proposed_price) + '</b> · Pago: ' + esc(s.payment_method) + '</p>' +
         (s.note ? '<p class="muted">' + esc(s.note) + '</p>' : '') +
-        (c ? '<div class="details"><small class="muted">Cliente</small>' + contactHtml(c) + '</div>' : '') +
+        (c ? '<div class="details"><small class="muted">Cliente</small>' + contactHtml(c, s, 'pilot') + '</div>' : '') +
         (acts ? '<div class="actions">' + acts + '</div>' : '') + '</div>';
     }
 
@@ -939,12 +1017,12 @@
     adaptNav(g.profile);
     var f = $('#complaintForm');
     var inp = f.elements['service_id'];
-    var sv = await sb.from('services').select('id,service_type,origin,destination,created_at')
+    var sv = await sb.from('services').select('id,code_num,service_type,origin,destination,created_at')
       .or('client_id.eq.' + g.user.id + ',transporter_id.eq.' + g.user.id).order('created_at', { ascending: false }).limit(30);
     var sel = document.createElement('select');
     sel.name = 'service_id';
     sel.innerHTML = '<option value="">Ninguno</option>' + ((sv.data || []).map(function (s) {
-      return '<option value="' + s.id + '">' + TYPE[s.service_type] + ' · ' + esc(s.origin.slice(0, 30)) + ' → ' + esc(s.destination.slice(0, 30)) + ' · ' + fdate(s.created_at) + '</option>';
+      return '<option value="' + s.id + '">' + (s.code_num ? 'LZ-' + s.code_num + ' · ' : '') + TYPE[s.service_type] + ' · ' + esc(s.origin.slice(0, 30)) + ' → ' + esc(s.destination.slice(0, 30)) + ' · ' + fdate(s.created_at) + '</option>';
     }).join(''));
     if (inp) {
       var lab = inp.closest('label');
@@ -961,7 +1039,7 @@
       var L = { open: 'Abierto', in_review: 'En revisión', resolved: 'Resuelto' };
       list.innerHTML = '<h2>Mis reclamos</h2>' + (r.data.length ? r.data.map(function (c) {
         return '<div class="service-card"><div class="row"><b>' + esc(c.reason) + '</b><span class="pill">' + L[c.status] + '</span></div><p>' +
-          esc(c.description) + '</p><small class="muted">' + fdate(c.created_at) + '</small></div>';
+          esc(c.description) + '</p>' + (c.admin_reply ? '<p class="details">💬 <b>Respuesta de LANZEC:</b> ' + esc(c.admin_reply) + '</p>' : '') + '<small class="muted">' + fdate(c.created_at) + '</small></div>';
       }).join('') : '<div class="empty">No has enviado reclamos.</div>');
     }
     loadList().catch(function (e) { notice(friendly(e), true); });
@@ -988,6 +1066,13 @@
     if (window.LanzecPush) window.LanzecPush.init(sb, notice);
     $('#welcome').textContent = 'Panel de administración';
     enablePhotoZoom();
+    var myCityAdm = g.profile.admin_city || null;           // null = administrador general
+    var isSuper = !myCityAdm;
+    if (myCityAdm) {
+      $('#welcome').innerHTML = 'Panel de administración <span class="cityrole">ADMINISTRADOR DE ' + esc((CITIES[myCityAdm] || myCityAdm).toUpperCase()) + '</span>';
+      var cf0 = $('#cityFilter');
+      if (cf0) { cf0.value = myCityAdm; cf0.style.display = 'none'; }
+    } else if ($('#navAdmins')) $('#navAdmins').style.display = '';
 
     var view = {};
     async function load() {
@@ -1001,6 +1086,7 @@
         sb.from('offers').select('service_id,status').limit(2000)
       ]);
       res.forEach(function (r) { if (r.error) throw r.error; });
+      var prAll = res[0].data;
       var pr = res[0].data, tp = res[1].data, su = res[2].data, sv = res[3].data, co = res[4].data, au = res[5].data, offs = res[6].data;
       var CF = ($('#cityFilter') || {}).value || '';
       if (CF) {
@@ -1074,6 +1160,54 @@
         }
       } catch (e) { }
       if (!availNow) { try { var ar2 = await sb.rpc('admin_available_pilots'); if (!ar2.error && ar2.data) availNow = ar2.data; } catch (e) { } }
+      /* --- v12: resumen del día y solicitudes sin respuesta --- */
+      var limaDay = function (d) { return new Date(new Date(d).getTime() - 5 * 3600e3).toISOString().slice(0, 10); };
+      var todayStr = limaDay(Date.now());
+      var sT = sv.filter(function (x) { return limaDay(x.created_at) === todayStr; });
+      var doneT = sT.filter(function (x) { return x.status === 'completed'; }).length;
+      var cancT = sT.filter(function (x) { return x.status === 'cancelled'; }).length;
+      var pendPay0 = su.filter(function (x) { return x.status === 'pending'; }).length;
+      var newCo = co.filter(function (x) { return x.status === 'open'; }).length;
+      var perCity = Object.keys(CITIES).map(function (k) { var n = sT.filter(function (x) { return x.city === k; }).length; return n ? CITIES[k] + ' ' + n : ''; }).filter(Boolean).join(' · ');
+      var dT = $('#todayBox');
+      if (dT) dT.innerHTML = '<div class="daybox"><b>Hoy, ' + new Date().toLocaleDateString('es-PE', { timeZone: 'America/Lima', weekday: 'long', day: 'numeric', month: 'long' }) + '</b>' +
+        '<a href="#sec-servicios" data-go="sec-servicios">🏍️ ' + sT.length + ' servicios · ✅ ' + doneT + ' completados · ❌ ' + cancT + ' cancelados</a>' +
+        '<a href="#sec-disponibles" data-go="sec-disponibles">🟢 ' + (availNow ? availNow.available : '—') + ' pilotos disponibles ahora</a>' +
+        '<a href="#sec-pagos" data-go="sec-pagos">💳 ' + pendPay0 + ' pagos por confirmar</a>' +
+        '<a href="#sec-reclamos" data-go="sec-reclamos">📣 ' + newCo + ' reclamos nuevos</a>' +
+        (perCity ? '<a href="#sec-servicios" data-go="sec-servicios">📍 ' + perCity + '</a>' : '') + '</div>';
+      var pendOffs = {};
+      offs.forEach(function (o) { if (o.status === 'pending') pendOffs[o.service_id] = 1; });
+      var stuck = sv.filter(function (x) { return x.status === 'requested' && Date.now() - new Date(x.created_at).getTime() > 10 * 6e4 && !pendOffs[x.id]; });
+      var sB = $('#stuckBox');
+      if (sB) sB.innerHTML = stuck.length ? '<div class="daybox warn"><b>⚠️ ' + stuck.length + ' solicitud' + (stuck.length > 1 ? 'es' : '') + ' sin ofertas hace más de 10 minutos</b>' +
+        stuck.slice(0, 8).map(function (x) {
+          var opts = trs.filter(function (p) { var t0 = T.get(p.id); return p.account_status === 'active' && p.city === x.city && t0 && (t0.service_types || []).indexOf(x.service_type) >= 0; })
+            .map(function (p) { return '<option value="' + p.id + '">' + esc(p.full_name) + (actSub[p.id] ? '' : ' (sin suscripción)') + '</option>'; }).join('');
+          return '<div style="margin:8px 0"><b>' + codeOf(x) + '</b> · ' + esc(x.origin) + ' → ' + esc(x.destination) + ' · ' + money(x.proposed_price) +
+            ' · hace ' + Math.round((Date.now() - new Date(x.created_at).getTime()) / 6e4) + ' min' +
+            '<div class="actions"><select data-assign="' + x.id + '"><option value="">Asignar piloto…</option>' + opts + '</select>' +
+            '<button class="btn small" data-a="assign" data-id="' + x.id + '">Asignar</button></div></div>';
+        }).join('') + '</div>' : '';
+
+      /* --- v12: administradores por ciudad (solo administrador general) --- */
+      if (isSuper && $('#adminCityList')) {
+        var CS = {};
+        try { var csr = await sb.from('city_settings').select('*'); if (!csr.error) (csr.data || []).forEach(function (r) { CS[r.city] = r.activation_admin; }); } catch (e) { }
+        var admins = prAll.filter(function (p) { return p.role === 'admin'; });
+        var gen = admins.filter(function (p) { return !p.admin_city; });
+        $('#adminCityList').innerHTML = '<div class="admin-row"><b>Administrador general</b><small>' + gen.map(function (p) { return esc(p.full_name); }).join(', ') + ' · ve todas las ciudades</small></div>' +
+          Object.keys(CITIES).map(function (k) {
+            var L = admins.filter(function (p) { return p.admin_city === k; });
+            return '<div class="admin-row"><div class="row"><b>' + CITIES[k] + '</b><span class="pill">' + L.length + ' de 2</span></div>' +
+              (L.length ? L.map(function (p) {
+                var star = CS[k] === p.id;
+                return '<div style="margin:8px 0"><b>' + esc(p.full_name) + '</b><small>' + esc(p.email || '') + ' · ' + esc(p.phone || '') + '</small>' +
+                  '<div class="actions">' + (star ? '<span class="pill">⭐ Recibe las activaciones</span>' : '<button class="btn secondary small" data-a="actadmin" data-city="' + k + '" data-id="' + p.id + '">⭐ Que reciba las activaciones</button>') +
+                  '<button class="btn danger small" data-a="rmadmin" data-id="' + p.id + '" data-n="' + esc(p.full_name) + '">Quitar</button></div></div>';
+              }).join('') : '<small class="muted">Sin administradores. Las activaciones usan el 963334595.</small>') + '</div>';
+          }).join('');
+      }
       var stats = [
         [clients.length, 'Clientes'],
         [trs.filter(function (p) { return p.account_status === 'active'; }).length, 'Pilotos'],
@@ -1122,7 +1256,7 @@
         if (p.account_status === 'active') btns += b('Suspender', 'suspended', 'danger');
         btns += '<button class="btn ghost small" data-a="edit" data-id="' + p.id + '" data-name="' + esc(p.full_name) + '" data-phone="' + esc(p.phone) + '">Editar</button>';
         btns += waLink(p.phone);
-        btns += '<button class="btn danger small" data-a="delete" data-id="' + p.id + '" data-n="' + esc(p.full_name) + '">Eliminar cuenta</button>';
+        if (isSuper) btns += '<button class="btn danger small" data-a="delete" data-id="' + p.id + '" data-n="' + esc(p.full_name) + '">Eliminar cuenta</button>';
         var act = actSub[p.id], pend = pendSub[p.id];
         var subTxt = act ? '<span class="ok">Suscripción vigente hasta ' + fdate(act.expires_at) + ' (' + planName(act.plan) + ')</span>'
           : pend ? '<span class="warn">Pago en revisión: ' + planName(pend.plan) + ' · ' + money(pend.amount) + '</span>' : '<span class="muted">Sin suscripción</span>';
@@ -1211,7 +1345,7 @@
         var fl = ($('#svFilter') || {}).value || '';
         var q2 = norm((($('#adminSearch') || {}).value || '').trim());
         var list = fl ? sv.filter(function (s) { return s.status === fl; }) : sv;
-        if (q2) list = list.filter(function (s) { return norm([s.origin, s.destination, nm(s.client_id), nm(s.transporter_id), s.id].join(' ')).indexOf(q2) >= 0; });
+        if (q2) list = list.filter(function (s) { return norm([s.origin, s.destination, nm(s.client_id), nm(s.transporter_id), s.id, codeOf(s), s.code_num].join(' ')).indexOf(q2) >= 0; });
         $('#adminServices').innerHTML = list.length ? list.map(function (s) {
           var acts = '';
           var sb2 = function (label, v, cls) { return '<button class="btn ' + (cls || '') + ' small" data-a="svc" data-id="' + s.id + '" data-v="' + v + '">' + label + '</button>'; };
@@ -1225,7 +1359,7 @@
             assign = '<div class="actions"><select data-assign="' + s.id + '"><option value="">' + (s.status === 'accepted' ? 'Reasignar a…' : 'Asignar piloto…') + '</option>' + opts +
               '</select><button class="btn small" data-a="assign" data-id="' + s.id + '">' + (s.status === 'accepted' ? 'Reasignar' : 'Asignar') + '</button></div>';
           }
-          return '<div class="admin-row"><div class="row"><div><b>' + TYPE[s.service_type] + '</b> · ' + esc(s.origin) + ' → ' + esc(s.destination) +
+          return '<div class="admin-row"><div class="row"><div><b>' + (codeOf(s) ? codeOf(s) + ' · ' : '') + TYPE[s.service_type] + '</b> · ' + esc(s.origin) + ' → ' + esc(s.destination) +
             '<small>Cliente: ' + nm(s.client_id) + ' · Piloto: ' + nm(s.transporter_id) + ' · ' + money(s.final_price || s.proposed_price) +
             ' · ' + esc(s.payment_method) + (s.status === 'completed' ? ' · ' + (svRating[s.id] ? starsTxt(svRating[s.id]) : 'Sin calificar') : '') + ' · ⏰ ' + whenText(s) + (s.status === 'requested' ? ' · Ofertas: ' + (offCount[s.id] || 0) : '') + ' · ' + fdate(s.created_at) +
             '</small><small>ID: ' + s.id + '</small></div><span class="pill">' + ST[s.status] + '</span></div>' +
@@ -1239,8 +1373,9 @@
       $('#adminComplaints').innerHTML = co.length ? co.map(function (c) {
         var cu = U.get(c.user_id);
         return '<div class="admin-row"><div class="row"><div><b>' + esc(c.reason) + '</b> · ' + nm(c.user_id) +
-          '<small>' + fdate(c.created_at) + (c.service_id ? ' · Servicio ' + c.service_id : '') + '</small></div><span class="pill">' + (CL[c.status] || esc(c.status)) + '</span></div><p>' +
-          esc(c.description) + '</p><div class="actions">' +
+          '<small>' + fdate(c.created_at) + (c.service_id ? ' · Servicio ' + (codeOf(sv.filter(function (x) { return x.id === c.service_id; })[0]) || c.service_id) : '') + '</small></div><span class="pill">' + (CL[c.status] || esc(c.status)) + '</span></div><p>' +
+          esc(c.description) + '</p>' + (c.admin_reply ? '<p class="muted">💬 Tu respuesta: ' + esc(c.admin_reply) + '</p>' : '') + '<div class="actions">' +
+          '<button class="btn secondary small" data-a="reply" data-id="' + c.id + '" data-r="' + esc(c.admin_reply || '') + '">Responder</button>' +
           (c.status === 'open' ? '<button class="btn ghost small" data-a="comp" data-id="' + c.id + '" data-v="in_review">En revisión</button>' : '') +
           (c.status !== 'resolved' ? '<button class="btn small" data-a="comp" data-id="' + c.id + '" data-v="resolved">Marcar resuelto</button>' : '') +
           waLink(cu && cu.phone) + '</div></div>';
@@ -1265,6 +1400,8 @@
       if (up) up.textContent = 'Actualizado ' + new Date().toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' });
     }
 
+    var tb0 = $('#todayBox');
+    if (tb0) tb0.addEventListener('click', function (e) { var a = e.target.closest('a[data-go]'); if (a) { e.preventDefault(); showTab(a.dataset.go); } });
     var sInp = $('#adminSearch'), fSel = $('#svFilter'), rBtn = $('#adminRefresh');
     if (sInp) sInp.addEventListener('input', function () { if (view.renderUsers) view.renderUsers(); if (view.renderServices) view.renderServices(); if (view.renderSubs) view.renderSubs(); });
     if (fSel) fSel.addEventListener('change', function () { if (view.renderServices) view.renderServices(); });
@@ -1297,8 +1434,21 @@
         if (ph === null) return;
         extra = { n: nn, p: ph };
       }
+      if (a === 'reply') {
+        var rtx = prompt('Respuesta para el usuario (la verá en su pantalla de reclamos):', b.dataset.r || '');
+        if (rtx === null) return;
+        if (!rtx.trim()) { notice('Escribe una respuesta.', true); return; }
+        extra = rtx.trim();
+      }
+      if (a === 'mkadmin') {
+        var em = String(($('#newAdminEmail') || {}).value || '').trim(), cy = ($('#newAdminCity') || {}).value;
+        if (!em) { notice('Escribe el correo de su cuenta.', true); return; }
+        if (!confirm('¿Hacer administrador de ' + (CITIES[cy] || cy) + ' a ' + em + '?')) return;
+        extra = { e: em, c: cy };
+      }
+      if (a === 'rmadmin' && !confirm('¿Quitar como administrador a ' + b.dataset.n + '? Volverá a ser cliente.')) return;
       if (a === 'assign') {
-        var sel = document.querySelector('select[data-assign="' + id + '"]');
+        var sel = b.parentNode.querySelector('select[data-assign]') || document.querySelector('select[data-assign="' + id + '"]');
         if (!sel || !sel.value) { notice('Primero elige un piloto.', true); return; }
         if (!confirm('¿Asignar este servicio a ' + sel.options[sel.selectedIndex].text.replace(' (sin suscripción)', '') + '?')) return;
         extra = sel.value;
@@ -1321,6 +1471,10 @@
         else if (a === 'assign') await rpc('admin_assign_service', { p_id: id, p_transporter: extra });
         else if (a === 'edit') await rpc('admin_update_profile', { p_user: id, p_full_name: extra.n, p_phone: extra.p });
         else if (a === 'delete') await rpc('admin_delete_user', { p_user: id });
+        else if (a === 'reply') await rpc('admin_reply_complaint', { p_id: id, p_reply: extra });
+        else if (a === 'mkadmin') { await rpc('admin_make_city_admin', { p_email: extra.e, p_city: extra.c }); if ($('#newAdminEmail')) $('#newAdminEmail').value = ''; }
+        else if (a === 'rmadmin') await rpc('admin_remove_city_admin', { p_user: id });
+        else if (a === 'actadmin') await rpc('admin_set_activation_admin', { p_city: b.dataset.city, p_admin: id });
         notice('Cambio guardado.');
         await load();
       } catch (err) { notice(friendly(err), true); b.disabled = false; }

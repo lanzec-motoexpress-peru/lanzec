@@ -468,6 +468,11 @@
         .stars { color: #f5b301; letter-spacing: 2px }
         .av-off { color: #ff6577; font-weight: 700 }
         @media(max-width:760px) { body { font-size: 15px } .topbar { padding: 8px 12px } .actions .btn { padding: 7px 8px } }
+        /* ===== v12 ===== */
+        .daybox { border: 1px solid var(--line, #ffffff25); border-radius: 14px; padding: 10px 12px; margin: 10px 0; background: #ffffff0a }
+        .daybox a { color: inherit; text-decoration: none; display: block; padding: 3px 0 }
+        .daybox.warn { border-color: #ffb020 }
+        .cityrole { display: inline-block; background: var(--cyan, #1fd1e0); color: #00121a; border-radius: 999px; padding: 3px 10px; font-size: .78rem; font-weight: 700 }
     </style>
 </head>
 
@@ -506,6 +511,8 @@
                 <option value="puno">Puno</option>
             </select>
         </div>
+        <div id="todayBox"></div>
+        <div id="stuckBox"></div>
         <div id="stats" class="grid three"></div>
 
         <div class="admin-tools">
@@ -522,6 +529,7 @@
             <a class="btn ghost small" href="#sec-pagos">Pagos</a>
             <a class="btn ghost small" href="#sec-reclamos">Reclamos</a>
             <a class="btn ghost small" href="#sec-auditoria">Auditoría</a>
+            <a class="btn ghost small" href="#sec-admins" id="navAdmins" style="display:none">👥 Administradores</a>
         </nav>
 
         <div class="tabsec" id="tab-sec-clientes">
@@ -560,6 +568,27 @@
         <div class="tabsec" id="tab-sec-reclamos">
             <h2 class="section-title" id="sec-reclamos">Reclamos</h2>
             <div id="adminComplaints"></div>
+        </div>
+
+        <div class="tabsec" id="tab-sec-admins">
+            <h2 class="section-title" id="sec-admins">👥 Administradores por ciudad</h2>
+            <p class="muted">Hasta 2 por ciudad. La persona debe tener ya una cuenta de cliente. Marca con ⭐ a quién le llegan las solicitudes de activación por WhatsApp.</p>
+            <div id="adminCityList"></div>
+            <div class="card" style="margin-top:10px">
+                <h3>Nuevo administrador</h3>
+                <div class="grid">
+                    <label>Correo de su cuenta<input id="newAdminEmail" type="email" placeholder="correo@ejemplo.com"></label>
+                    <label>Ciudad
+                        <select id="newAdminCity">
+                            <option value="juliaca">Juliaca</option>
+                            <option value="sicuani">Sicuani</option>
+                            <option value="espinar">Espinar</option>
+                            <option value="puno">Puno</option>
+                        </select>
+                    </label>
+                </div>
+                <button class="btn" type="button" data-a="mkadmin">Hacer administrador</button>
+            </div>
         </div>
 
         <div class="tabsec" id="tab-sec-auditoria">
