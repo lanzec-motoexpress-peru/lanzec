@@ -39,6 +39,7 @@
       '<a class="btn secondary small" target="_blank" rel="noopener" href="' + esc(mapsDest(s)) + '">🏁 Ver destino</a></div>';
   }
   var PANEL = { admin: 'admin.html', transporter: 'transportista.html', client: 'cliente.html' };
+  function panelOf(p) { return p && p.role === 'admin' && p.admin_city ? 'encargado.html' : PANEL[p && p.role]; }
   var PLANS = {
     transporter: [
       { id: 'weekly', label: 'Semanal', days: 7, price: 8 },
@@ -117,7 +118,7 @@
     if (!s) { location.replace('login.html'); return null; }
     var p = await myProfile(s.user.id);
     if (!p) { await sb.auth.signOut(); location.replace('login.html'); return null; }
-    if (roles && roles.indexOf(p.role) < 0) { location.replace(PANEL[p.role]); return null; }
+    if (roles && roles.indexOf(p.role) < 0) { location.replace(panelOf(p)); return null; }
     me = p;
     return { user: s.user, profile: p };
   }
@@ -134,9 +135,9 @@
     if (p.role !== 'transporter') $$('a[href="suscripcion.html"]', nav).forEach(function (a) { a.remove(); });
     var here = location.pathname.split('/').pop() || 'index.html';
     var lo = $('[data-logout]', nav);
-    if (here !== PANEL[p.role] && !$('a[data-panel]', nav)) {
+    if (here !== panelOf(p) && !$('a[data-panel]', nav)) {
       var a = document.createElement('a');
-      a.className = 'btn ghost small'; a.href = PANEL[p.role]; a.textContent = 'Mi panel'; a.setAttribute('data-panel', '1');
+      a.className = 'btn ghost small'; a.href = panelOf(p); a.textContent = 'Mi panel'; a.setAttribute('data-panel', '1');
       nav.insertBefore(a, lo);
     }
     if (lo) lo.style.display = '';
@@ -387,7 +388,7 @@
       var s = await session();
       if (s) {
         var p = await myProfile(s.user.id);
-        if (p && PANEL[p.role]) { location.replace(PANEL[p.role]); return; }
+        if (p && panelOf(p)) { location.replace(panelOf(p)); return; }
       }
     } catch (e) { }
     document.documentElement.style.visibility = '';
@@ -397,7 +398,7 @@
     var s = await session();
     if (s) {
       var p0 = await myProfile(s.user.id);
-      if (p0) { location.replace(PANEL[p0.role]); return; }
+      if (p0) { location.replace(panelOf(p0)); return; }
     }
     var f = $('#loginForm');
     f.addEventListener('submit', function (e) {
@@ -409,9 +410,46 @@
         if (r.error) throw r.error;
         var p = await myProfile(r.data.user.id);
         if (!p) throw new Error('No se encontró tu perfil. Contacta a administración.');
-        location.href = PANEL[p.role];
+        location.href = panelOf(p);
       });
     });
+  }
+
+  function recoverPage() {
+    var f1 = $('#reqForm'), f2 = $('#codeForm'), ident = '';
+    try { ident = sessionStorage.getItem('lzRecover') || ''; } catch (e) { }
+    function show2() { $('#step1').style.display = 'none'; $('#step2').style.display = ''; }
+    if (ident) { $('#ident').value = ident; }
+    var hw = $('#helpWa');
+    if (hw && C.WHATSAPP) hw.innerHTML = '¿Cambiaste de celular y no te llega el código? <a target="_blank" rel="noopener" href="' + waLink(C.WHATSAPP) + '?text=' + encodeURIComponent('Hola, necesito recuperar mi cuenta de LANZEC y ya no tengo mi celular registrado.') + '">Escribe a administración</a>.';
+    f1.addEventListener('submit', function (e) {
+      e.preventDefault();
+      withBusy(f1, async function () {
+        ident = $('#ident').value.trim();
+        await rpc('request_password_recovery', { p_identifier: ident });
+        try { sessionStorage.setItem('lzRecover', ident); } catch (e2) { }
+        show2();
+      });
+    });
+    var again = $('#again');
+    if (again) again.addEventListener('click', function (e) {
+      e.preventDefault(); $('#step2').style.display = 'none'; $('#step1').style.display = '';
+    });
+    f2.addEventListener('submit', function (e) {
+      e.preventDefault();
+      withBusy(f2, async function () {
+        var code = $('#code').value.trim(), a = $('#pw1').value, b = $('#pw2').value;
+        if (!/^\d{6}$/.test(code)) throw new Error('El código tiene 6 números.');
+        if (a !== b) throw new Error('Las contraseñas no coinciden.');
+        if (a.length < 8) throw new Error('La contraseña debe tener al menos 8 caracteres.');
+        var ok = await rpc('complete_password_recovery', { p_identifier: ident || $('#ident').value.trim(), p_code: code, p_new_password: a });
+        if (!ok) throw new Error('Código incorrecto o vencido. Revisa que lo escribiste bien o pide uno nuevo.');
+        try { sessionStorage.removeItem('lzRecover'); } catch (e3) { }
+        notice('¡Listo! Tu contraseña se cambió. Ahora inicia sesión.');
+        setTimeout(function () { location.href = 'login.html'; }, 1800);
+      });
+    });
+    if (ident) show2();
   }
 
   function regPage(role) {
@@ -661,6 +699,7 @@
       withBusy(f, async function () {
         if ($('#pendingNote')) throw new Error('Ya tienes una solicitud en espera. Acéptala o cancélala antes de pedir otra.');
         var d = new FormData(f);
+        if (!String(d.get('proposed_price') || '').trim()) throw new Error('Escribe tu precio.');
         var price = parseFloat(d.get('proposed_price'));
         if (!(price >= 0.5 && price <= 500)) throw new Error('El precio debe estar entre S/ 0.50 y S/ 500.');
         if (!String(d.get('origin_reference') || '').trim()) throw new Error('Escribe una referencia del origen.');
@@ -1068,8 +1107,13 @@
     enablePhotoZoom();
     var myCityAdm = g.profile.admin_city || null;           // null = administrador general
     var isSuper = !myCityAdm;
+    var isMgr = document.body.getAttribute('data-mode') === 'manager';
+    if (myCityAdm && !isMgr) { location.replace('encargado.html'); return; }
+    if (!myCityAdm && isMgr) { location.replace('admin.html'); return; }
     if (myCityAdm) {
-      $('#welcome').innerHTML = 'Panel de administración <span class="cityrole">ADMINISTRADOR DE ' + esc((CITIES[myCityAdm] || myCityAdm).toUpperCase()) + '</span>';
+      $('#welcome').innerHTML = isMgr
+        ? 'Hola, ' + esc(firstName(g.profile.full_name)) + ' <span class="cityrole">ENCARGADO/A · ' + esc((CITIES[myCityAdm] || myCityAdm).toUpperCase()) + '</span>'
+        : 'Panel de administración <span class="cityrole">ADMINISTRADOR DE ' + esc((CITIES[myCityAdm] || myCityAdm).toUpperCase()) + '</span>';
       var cf0 = $('#cityFilter');
       if (cf0) { cf0.value = myCityAdm; cf0.style.display = 'none'; }
     } else if ($('#navAdmins')) $('#navAdmins').style.display = '';
@@ -1226,6 +1270,8 @@
       var pendPay = su.filter(function (s) { return s.status === 'pending'; }).length;
       var openCo = co.filter(function (c) { return c.status !== 'resolved'; }).length;
       var badge = function (href, base, n) {
+        var bd = document.querySelector('[data-bd="' + href.slice(1) + '"]');
+        if (bd) { bd.textContent = n ? n : ''; return; }
         var a = document.querySelector('.admin-jump a[href="' + href + '"]');
         if (a) a.textContent = base + (n ? ' (' + n + ')' : '');
       };
@@ -1260,11 +1306,11 @@
         var act = actSub[p.id], pend = pendSub[p.id];
         var subTxt = act ? '<span class="ok">Suscripción vigente hasta ' + fdate(act.expires_at) + ' (' + planName(act.plan) + ')</span>'
           : pend ? '<span class="warn">Pago en revisión: ' + planName(pend.plan) + ' · ' + money(pend.amount) + '</span>' : '<span class="muted">Sin suscripción</span>';
-        (PLANS[p.role] || []).forEach(function (pl) {
+        (isSuper ? (PLANS[p.role] || []) : []).forEach(function (pl) {
           sbtns += '<button class="btn secondary small" data-a="grant" data-id="' + p.id + '" data-v="' + pl.id + '" data-n="' + esc(p.full_name) +
             '" data-l="' + pl.label + '" data-p="' + pl.price + '">Activar ' + pl.label + ' ' + money(pl.price) + '</button>';
         });
-        if (act) {
+        if (act && isSuper) {
           sbtns += '<button class="btn ghost small" data-a="adjust" data-id="' + p.id + '">± Días</button>' +
             '<button class="btn danger small" data-a="revoke" data-id="' + p.id + '" data-n="' + esc(p.full_name) + '">Quitar</button>';
         }
@@ -1396,6 +1442,150 @@
           ' · Admin: ' + nm(a.admin_id) + ' · Objetivo: ' + tgt + (det ? ' · ' + det : '') + '</small></div></div></div>';
       }).join('') : empty;
 
+      /* --- v13: recuperaciones, suspendidos, reportes e inicio del encargado --- */
+      var hmT = function (d) { return new Date(d).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' }); };
+      var ago = function (d) {
+        var m = Math.max(0, Math.round((Date.now() - new Date(d).getTime()) / 6e4));
+        return m < 60 ? 'hace ' + m + ' min' : m < 1440 ? 'hace ' + Math.floor(m / 60) + ' h' : 'hace ' + Math.floor(m / 1440) + ' d';
+      };
+      var Lm = new Date(Date.now() - 5 * 3600e3), dowM = (Lm.getUTCDay() + 6) % 7;
+      var weekStart = Date.UTC(Lm.getUTCFullYear(), Lm.getUTCMonth(), Lm.getUTCDate() - dowM, 5);   // lunes 00:00 hora de Lima
+      var WL = { pilots_approved: 'Pilotos aprobados', pilots_rejected: 'Pilotos rechazados', clients_approved: 'Clientes aprobados',
+        payments_confirmed: 'Pagos confirmados', payments_amount: 'Monto confirmado', payments_rejected: 'Pagos rechazados',
+        suspended: 'Cuentas suspendidas', reactivated: 'Reactivadas', services_assigned: 'Servicios asignados',
+        services_cancelled: 'Servicios cancelados', complaints_attended: 'Reclamos atendidos', complaints_resolved: 'Resueltos',
+        recoveries_sent: 'Recuperaciones enviadas' };
+      var statsHtml = function (st, keys) {
+        st = st || {};
+        return '<div class="mgr-act">' + (keys || Object.keys(WL)).map(function (k) {
+          return '<div><b>' + (k === 'payments_amount' ? money(Number(st[k] || 0)) : (st[k] || 0)) + '</b>' + WL[k] + '</div>';
+        }).join('') + '</div>';
+      };
+      var RC = [], WR = [];
+      try { var rcr = await sb.from('password_recovery').select('*').order('created_at', { ascending: false }).limit(100); if (!rcr.error) RC = rcr.data || []; } catch (e) { }
+      try { var wrr = await sb.from('weekly_reports').select('*').order('created_at', { ascending: false }).limit(60); if (!wrr.error) WR = wrr.data || []; } catch (e) { }
+      var rcTodo = RC.filter(function (r) { return r.status === 'pending' || r.status === 'sent'; });
+      var recRow = function (r) {
+        var u = U.get(r.user_id) || {}, open = r.status === 'pending' || r.status === 'sent';
+        var st = r.status === 'used' ? '✅ Usado' : r.status === 'blocked' ? '⛔ Bloqueado' :
+          r.status === 'sent' ? (new Date(r.expires_at) > now ? '📤 Enviado · vence ' + hmT(r.expires_at) : '⌛ Venció') : '🕓 Por enviar';
+        return '<div class="admin-row"><div class="row"><div><b>' + esc(u.full_name || '—') + '</b> · ' + esc(CITIES[r.city] || r.city) +
+          '<small>DNI ' + esc(u.dni || '—') + ' · Celular registrado: ' + esc(u.phone || '—') + '</small><small>Pedido ' + fdate(r.created_at) + '</small></div>' +
+          '<span class="pill">' + st + '</span></div>' +
+          (open ? '<p>Código: <b style="font-size:1.3rem;letter-spacing:3px">' + esc(r.code) + '</b></p><div class="actions">' +
+            '<button class="btn small" data-a="recsend" data-id="' + r.id + '" data-phone="' + esc(u.phone || '') + '" data-n="' + esc(u.full_name || '') + '" data-code="' + esc(r.code) + '">' +
+            (r.status === 'sent' ? 'Reenviar por WhatsApp' : 'Enviar por WhatsApp') + '</button></div>' : '') + '</div>';
+      };
+      var recEl = $('#adminRecoveries');
+      if (recEl) recEl.innerHTML = RC.length ? RC.filter(function (r) { return r.status === 'pending' || r.status === 'sent'; }).map(recRow).join('') +
+        (RC.some(function (r) { return r.status === 'used' || r.status === 'blocked'; }) ? '<h3>Anteriores</h3>' +
+          RC.filter(function (r) { return r.status === 'used' || r.status === 'blocked'; }).slice(0, 15).map(recRow).join('') : '') : empty;
+      if (recEl && RC.length && !rcTodo.length) recEl.innerHTML = '<div class="empty">No hay recuperaciones por atender.</div>' + recEl.innerHTML;
+      badge('#sec-recuperaciones', '🔑 Recuperaciones', rcTodo.length);
+
+      var suspEl = $('#adminSuspended');
+      var susp = pr.filter(function (p) { return p.account_status === 'suspended' && p.role !== 'admin'; });
+      if (suspEl) suspEl.innerHTML = susp.length ? susp.map(function (p) {
+        return '<div class="admin-row"><div class="row"><div><b>' + esc(p.full_name) + '</b> · ' + (p.role === 'transporter' ? 'Piloto' : 'Cliente') +
+          '<small>Motivo: ' + esc(p.suspend_reason || '—') + (p.suspended_at ? ' · ' + fdate(p.suspended_at) : '') + '</small><small>' + esc(p.phone || '') + '</small></div></div>' +
+          '<div class="actions"><button class="btn small" data-a="status" data-id="' + p.id + '" data-v="active">Reactivar</button>' + waLink(p.phone) + '</div></div>';
+      }).join('') : '<div class="empty">No hay cuentas suspendidas.</div>';
+      badge('#sec-suspendidos', 'Suspendidos', 0);
+
+      /* reportes: el general los ve todos; el encargado, los suyos */
+      var myLast = WR.filter(function (r) { return r.admin_id === g.user.id; })[0];
+      var repCard = function (r) {
+        return '<div class="admin-row"><div><b>' + esc(r.admin_name || '—') + '</b> · ' + esc(CITIES[r.city] || r.city) +
+          '<small>' + esc(r.admin_email || '') + ' · ' + esc(r.admin_phone || '') + '</small>' +
+          '<small>Enviado ' + fdate(r.created_at) + ' · periodo ' + new Date(r.period_start).toLocaleDateString('es-PE', { timeZone: 'America/Lima', day: '2-digit', month: '2-digit' }) +
+          ' al ' + new Date(r.period_end).toLocaleDateString('es-PE', { timeZone: 'America/Lima', day: '2-digit', month: '2-digit' }) + '</small></div>' +
+          statsHtml(r.stats) + (r.note ? '<p class="muted">📝 ' + esc(r.note) + '</p>' : '') + '</div>';
+      };
+      var repEl = $('#adminReports');
+      if (repEl && isSuper) {
+        var mgrs = prAll.filter(function (p) { return p.role === 'admin' && p.admin_city; });
+        repEl.innerHTML = '<div class="admin-row"><b>Esta semana</b>' + (mgrs.length ? mgrs.map(function (p) {
+          var last = WR.filter(function (r) { return r.admin_id === p.id; })[0];
+          var okW = last && new Date(last.created_at).getTime() >= weekStart;
+          return '<small>' + (okW ? '✅' : '⚠️') + ' ' + esc(p.full_name) + ' · ' + esc(CITIES[p.admin_city] || p.admin_city) + ' · ' + (okW ? 'envió ' + fdate(last.created_at) : 'sin enviar esta semana') + '</small>';
+        }).join('') : '<small>Aún no hay administradores encargados.</small>') + '</div>' +
+          (WR.length ? WR.map(repCard).join('') : '<div class="empty">Todavía no llegaron reportes.</div>');
+      }
+
+      /* ---- inicio del encargado ---- */
+      if (isMgr) {
+        var pendPilots = trs.filter(function (p) { return p.account_status === 'pending'; });
+        var pendPays = su.filter(function (x) { return x.status === 'pending'; });
+        var openCl = co.filter(function (c) { return c.status !== 'resolved'; });
+        var cards = [];
+        pendPilots.forEach(function (p) {
+          var t = T.get(p.id) || {};
+          var ph = t.photo_path ? '<img class="avatar" alt="Foto de ' + esc(p.full_name) + '" data-zoom="' + esc(photoUrl(t.photo_path)) + '" data-caption="' + esc(p.full_name) + '" src="' + esc(photoUrl(t.photo_path)) + '" style="width:44px;height:44px;border-radius:50%;object-fit:cover;float:right;margin-left:8px">' : '';
+          cards.push('<div class="mgr-pend">' + ph + '<div class="tt">👤 Piloto nuevo · ' + ago(p.created_at) + '</div><b>' + esc(p.full_name) + '</b> · ' +
+            esc([t.motorcycle, t.motorcycle_color, t.plate].filter(Boolean).join(' · ')) + '<br><small class="muted">DNI ' + esc(p.dni || '—') + ' · ' + esc(p.phone || '') +
+            '</small><div class="actions"><button class="btn small" data-a="status" data-id="' + p.id + '" data-v="active">Aprobar ✓</button>' +
+            '<button class="btn danger small" data-a="status" data-id="' + p.id + '" data-v="rejected">Rechazar ✕</button>' + waLink(p.phone) + '</div></div>');
+        });
+        pendPays.forEach(function (x) {
+          var u = U.get(x.user_id) || {};
+          cards.push('<div class="mgr-pend pay"><div class="tt">💳 Pago por confirmar · ' + ago(x.created_at) + '</div><b>' + esc(u.full_name || '—') + '</b> · ' + planName(x.plan) + ' · ' + money(x.amount) +
+            '<div class="actions"><button class="btn small" data-a="sub" data-id="' + x.id + '" data-v="1">Confirmar ✓</button>' +
+            '<button class="btn danger small" data-a="sub" data-id="' + x.id + '" data-v="0">Rechazar ✕</button>' + waLink(u.phone) + '</div></div>');
+        });
+        openCl.forEach(function (c) {
+          var sx = sv.filter(function (z) { return z.id === c.service_id; })[0];
+          cards.push('<div class="mgr-pend clm"><div class="tt">📣 Reclamo · ' + ago(c.created_at) + (sx && codeOf(sx) ? ' · ' + codeOf(sx) : '') + '</div><b>' + esc(c.reason) + '</b> · ' + nm(c.user_id) +
+            '<br><small class="muted">' + esc(String(c.description || '').slice(0, 140)) + '</small><div class="actions">' +
+            '<button class="btn secondary small" data-a="reply" data-id="' + c.id + '" data-r="' + esc(c.admin_reply || '') + '">Responder</button>' +
+            (c.status === 'open' ? '<button class="btn ghost small" data-a="comp" data-id="' + c.id + '" data-v="in_review">En revisión</button>' : '') + '</div></div>');
+        });
+        rcTodo.forEach(function (r) {
+          var u = U.get(r.user_id) || {};
+          cards.push('<div class="mgr-pend rec"><div class="tt">🔑 Recuperación de cuenta · ' + ago(r.created_at) + '</div><b>' + esc(u.full_name || '—') + '</b> · código <b>' + esc(r.code) + '</b>' +
+            '<br><small class="muted">Comprueba DNI ' + esc(u.dni || '—') + ' y celular ' + esc(u.phone || '—') + '</small><div class="actions">' +
+            '<button class="btn small" data-a="recsend" data-id="' + r.id + '" data-phone="' + esc(u.phone || '') + '" data-n="' + esc(u.full_name || '') + '" data-code="' + esc(r.code) + '">' +
+            (r.status === 'sent' ? 'Reenviar por WhatsApp' : 'Enviar por WhatsApp') + '</button></div></div>');
+        });
+        var mp = $('#mgrPending'); if (mp) mp.innerHTML = cards.length ? cards.join('') : '<div class="empty">Todo al día 🎉</div>';
+
+        var WA = null;
+        try { var war = await sb.rpc('my_week_activity'); if (!war.error) WA = war.data; } catch (e) { }
+        var ma = $('#mgrActivity');
+        if (ma) ma.innerHTML = statsHtml(WA, ['payments_confirmed', 'payments_amount', 'pilots_approved', 'complaints_attended', 'services_assigned', 'recoveries_sent']) +
+          '<div class="actions"><a class="btn small" href="#sec-reporte" data-go="sec-reporte">📄 Generar y enviar mi reporte semanal</a></div>';
+        var rm = $('#mgrRemind');
+        if (rm) rm.innerHTML = !myLast || new Date(myLast.created_at).getTime() < weekStart
+          ? '<div class="remind">📄 Aún no enviaste tu reporte de esta semana. <a href="#sec-reporte" data-go="sec-reporte">Enviarlo ahora</a></div>' : '';
+        var mr = $('#managerReport');
+        if (mr) {
+          var keepNote = ($('#reportNote') || {}).value || '';
+          mr.innerHTML = '<p class="muted">Últimos 7 días, con tus acciones registradas. Se envía al administrador general con tu nombre, ciudad, fecha y hora.</p>' +
+            statsHtml(WA) + '<label>Nota (opcional)<textarea id="reportNote" rows="3" maxlength="500" placeholder="Algo que quieras comentar"></textarea></label>' +
+            '<button class="btn" type="button" data-a="sendreport">📄 Generar y enviar reporte</button>' +
+            '<h3>Mis reportes enviados</h3>' + (WR.filter(function (r) { return r.admin_id === g.user.id; }).length
+              ? WR.filter(function (r) { return r.admin_id === g.user.id; }).slice(0, 8).map(function (r) { return '<div class="admin-row"><small>Enviado ' + fdate(r.created_at) + '</small>' + (r.note ? '<small>📝 ' + esc(r.note) + '</small>' : '') + '</div>'; }).join('')
+              : '<div class="empty">Aún no enviaste reportes.</div>');
+          if ($('#reportNote')) $('#reportNote').value = keepNote;
+        }
+        badge('#sec-transportistas', 'Pilotos', pendPilots.length);
+        badge('#sec-pagos', 'Pagos', pendPays.length);
+        badge('#sec-reclamos', 'Reclamos', openCl.length);
+        var renderMgrSearch = function () {
+          var box = $('#mgrSearchBox'); if (!box) return;
+          var q = norm((($('#adminSearch') || {}).value || '').trim());
+          if (!q) { box.innerHTML = ''; return; }
+          var ppl = pr.filter(function (p) { return p.role !== 'admin' && norm([p.full_name, p.email, p.phone, p.dni, (T.get(p.id) || {}).plate].join(' ')).indexOf(q) >= 0; }).slice(0, 8);
+          var svs = sv.filter(function (x) { return norm([codeOf(x), x.code_num, x.origin, x.destination, nm(x.client_id), nm(x.transporter_id)].join(' ')).indexOf(q) >= 0; }).slice(0, 6);
+          box.innerHTML = '<div class="daybox"><b>Resultados</b>' + (ppl.length || svs.length ? ppl.map(function (p) {
+            return '<div style="margin:6px 0"><b>' + esc(p.full_name) + '</b> · ' + (p.role === 'transporter' ? 'Piloto' : 'Cliente') + ' · ' + (SL[p.account_status] || '') +
+              '<small>' + esc(p.phone || '') + ' · DNI ' + esc(p.dni || '—') + '</small>' + waLink(p.phone) + '</div>';
+          }).join('') + svs.map(function (x) {
+            return '<div style="margin:6px 0"><b>' + (codeOf(x) || 'Servicio') + '</b> · ' + ST[x.status] + '<small>' + esc(x.origin) + ' → ' + esc(x.destination) + ' · ' + money(x.final_price || x.proposed_price) + '</small></div>';
+          }).join('') : '<small>Sin resultados.</small>') + '</div>';
+        };
+        view.renderMgrSearch = renderMgrSearch; renderMgrSearch();
+      }
+
       var up = $('#adminUpdated');
       if (up) up.textContent = 'Actualizado ' + new Date().toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' });
     }
@@ -1403,7 +1593,7 @@
     var tb0 = $('#todayBox');
     if (tb0) tb0.addEventListener('click', function (e) { var a = e.target.closest('a[data-go]'); if (a) { e.preventDefault(); showTab(a.dataset.go); } });
     var sInp = $('#adminSearch'), fSel = $('#svFilter'), rBtn = $('#adminRefresh');
-    if (sInp) sInp.addEventListener('input', function () { if (view.renderUsers) view.renderUsers(); if (view.renderServices) view.renderServices(); if (view.renderSubs) view.renderSubs(); });
+    if (sInp) sInp.addEventListener('input', function () { if (view.renderMgrSearch) view.renderMgrSearch(); if (view.renderUsers) view.renderUsers(); if (view.renderServices) view.renderServices(); if (view.renderSubs) view.renderSubs(); });
     if (fSel) fSel.addEventListener('change', function () { if (view.renderServices) view.renderServices(); });
     if (rBtn) rBtn.addEventListener('click', async function () {
       rBtn.disabled = true;
@@ -1415,7 +1605,21 @@
       var b = e.target.closest('button[data-a]');
       if (!b) return;
       var a = b.dataset.a, id = b.dataset.id, v = b.dataset.v, extra;
-      if (a === 'status' && (v === 'suspended' || v === 'rejected') && !confirm('¿Confirmas esta acción sobre la cuenta?')) return;
+      if (a === 'status' && v === 'suspended') {
+        var rsn = prompt('Motivo de la suspensión (solo lo ve administración):', '');
+        if (rsn === null) return;
+        if (!rsn.trim()) { notice('Escribe un motivo.', true); return; }
+        extra = rsn.trim();
+      } else if (a === 'status' && v === 'rejected' && !confirm('¿Confirmas esta acción sobre la cuenta?')) return;
+      if (a === 'recsend') {
+        var rw = String(b.dataset.phone || '').replace(/\D/g, ''); if (rw.length === 9) rw = '51' + rw;
+        if (!rw) { notice('Esta persona no tiene celular registrado.', true); return; }
+        window.open('https://wa.me/' + rw + '?text=' + encodeURIComponent('Hola ' + firstName(b.dataset.n) + ', tu código para recuperar tu cuenta de LANZEC es ' + b.dataset.code + '. Vale 10 minutos. No lo compartas con nadie.'), '_blank', 'noopener');
+      }
+      if (a === 'sendreport') {
+        if (!confirm('¿Enviar tu reporte semanal ahora? Le llegará al administrador general.')) return;
+        extra = String(($('#reportNote') || {}).value || '').trim();
+      }
       if (a === 'sub' && v === '0' && !confirm('¿Rechazar este pago?')) return;
       if (a === 'grant' && !confirm('¿Activar el plan ' + b.dataset.l + ' (' + money(Number(b.dataset.p)) + ') a ' + b.dataset.n + '? Se registra como pago recibido y se suma a la suscripción vigente.')) return;
       if (a === 'revoke' && !confirm('¿Quitar la suscripción vigente a ' + b.dataset.n + '?')) return;
@@ -1460,7 +1664,7 @@
       }
       b.disabled = true;
       try {
-        if (a === 'status') await rpc('admin_set_account_status', { p_user: id, p_status: v });
+        if (a === 'status') { if (v === 'suspended') await rpc('admin_suspend_user', { p_user: id, p_reason: extra }); else await rpc('admin_set_account_status', { p_user: id, p_status: v }); }
         else if (a === 'sub') await rpc('admin_review_subscription', { p_id: id, p_approve: v === '1' });
         else if (a === 'comp') await rpc('admin_set_complaint_status', { p_id: id, p_status: v });
         else if (a === 'grant') await rpc('admin_activate_subscription', { p_user: id, p_plan: v });
@@ -1472,6 +1676,8 @@
         else if (a === 'edit') await rpc('admin_update_profile', { p_user: id, p_full_name: extra.n, p_phone: extra.p });
         else if (a === 'delete') await rpc('admin_delete_user', { p_user: id });
         else if (a === 'reply') await rpc('admin_reply_complaint', { p_id: id, p_reply: extra });
+        else if (a === 'recsend') await rpc('admin_mark_recovery_sent', { p_id: id });
+        else if (a === 'sendreport') await rpc('submit_weekly_report', { p_note: extra });
         else if (a === 'mkadmin') { await rpc('admin_make_city_admin', { p_email: extra.e, p_city: extra.c }); if ($('#newAdminEmail')) $('#newAdminEmail').value = ''; }
         else if (a === 'rmadmin') await rpc('admin_remove_city_admin', { p_user: id });
         else if (a === 'actadmin') await rpc('admin_set_activation_admin', { p_city: b.dataset.city, p_admin: id });
@@ -1481,18 +1687,38 @@
     });
 
     /* pestañas: se muestra una sección a la vez */
-    var tabLinks = $$('.admin-jump a');
+    var tabLinks = $$('.admin-jump a, .mgr-tiles a');
     function showTab(id) {
-      if (!$('#tab-' + id)) id = 'sec-transportistas';
-      $$('.tabsec').forEach(function (el) { el.classList.toggle('on', el.id === 'tab-' + id); });
+      if (isMgr) {
+        if (id !== 'home' && !$('#tab-' + id)) id = 'home';
+        var hm = $('#mgrHome'); if (hm) hm.style.display = id === 'home' ? '' : 'none';
+        var sb0 = $('#mgrSearchBox'); if (sb0 && id !== 'home' && !(($('#adminSearch') || {}).value)) sb0.innerHTML = '';
+        $$('.tabsec').forEach(function (el) {
+          el.classList.toggle('on', el.id === 'tab-' + id);
+          if (el.id === 'tab-' + id && !$('.backhome', el)) {
+            var bh = document.createElement('div'); bh.className = 'backhome';
+            bh.innerHTML = '<a class="btn ghost small" href="#home" data-go="home">← Inicio</a>'; el.insertBefore(bh, el.firstChild);
+          }
+        });
+      } else {
+        if (!$('#tab-' + id)) id = 'sec-transportistas';
+        $$('.tabsec').forEach(function (el) { el.classList.toggle('on', el.id === 'tab-' + id); });
+      }
       tabLinks.forEach(function (a) { a.classList.toggle('on', a.getAttribute('href') === '#' + id); });
-      try { sessionStorage.setItem('adminTab', id); } catch (e) { }
+      try { if (!isMgr) sessionStorage.setItem('adminTab', id); } catch (e) { }
+      if (isMgr) window.scrollTo(0, 0);
     }
     tabLinks.forEach(function (a) {
       a.addEventListener('click', function (e) { e.preventDefault(); showTab(a.getAttribute('href').slice(1)); });
     });
-    var firstTab = 'sec-transportistas';
-    try { firstTab = sessionStorage.getItem('adminTab') || firstTab; } catch (e) { }
+    document.addEventListener('click', function (e) {
+      var a = e.target.closest('a[data-go]');
+      if (a) { e.preventDefault(); showTab(a.dataset.go); }
+    });
+    var bh0 = $('#brandHome');
+    if (bh0 && isMgr) bh0.addEventListener('click', function (e) { e.preventDefault(); showTab('home'); });
+    var firstTab = isMgr ? 'home' : 'sec-transportistas';
+    try { if (!isMgr) firstTab = sessionStorage.getItem('adminTab') || firstTab; } catch (e) { }
     showTab(firstTab);
 
     try { var cf0 = localStorage.getItem('lanzecAdminCity'); if (cf0 && $('#cityFilter')) $('#cityFilter').value = cf0; } catch (e) { }
@@ -1603,7 +1829,7 @@
       location.href = 'index.html';
     });
     var routes = {
-      home: homePage, chooser: chooserPage, login: loginPage,
+      home: homePage, chooser: chooserPage, login: loginPage, recover: recoverPage,
       'register-client': function () { return regPage('client'); },
       'register-transporter': function () { return regPage('transporter'); },
       subscription: subscriptionPage, client: clientPage, transporter: transporterPage,
