@@ -120,8 +120,20 @@
     if (!p) { await sb.auth.signOut(); location.replace('login.html'); return null; }
     if (roles && roles.indexOf(p.role) < 0) { location.replace(panelOf(p)); return null; }
     me = p;
+    touchSeen();
     return { user: s.user, profile: p };
   }
+  /* v14: registra la última vez que la persona abre la app (máx. 1 vez cada 10 min) */
+  function touchSeen() {
+    try {
+      var last = Number(sessionStorage.getItem('lz_seen') || 0);
+      if (Date.now() - last < 10 * 6e4) return;
+      sessionStorage.setItem('lz_seen', String(Date.now()));
+      var q = sb.rpc('touch_last_seen');
+      if (q && q.then) q.then(function () { }, function () { });
+    } catch (e) { }
+  }
+  document.addEventListener('visibilitychange', function () { if (!document.hidden && me) touchSeen(); });
   function statusBlock(p) {
     return {
       pending: 'Tu cuenta está pendiente de aprobación por administración.',
@@ -1116,7 +1128,78 @@
         : 'Panel de administración <span class="cityrole">ADMINISTRADOR DE ' + esc((CITIES[myCityAdm] || myCityAdm).toUpperCase()) + '</span>';
       var cf0 = $('#cityFilter');
       if (cf0) { cf0.value = myCityAdm; cf0.style.display = 'none'; }
-    } else if ($('#navAdmins')) $('#navAdmins').style.display = '';
+    } else {
+      if ($('#navAdmins')) $('#navAdmins').style.display = '';
+      if ($('#navInact')) $('#navInact').style.display = '';
+    }
+
+
+    /* ---------- v14: Inactivos (solo administrador general) ---------- */
+    var inact = { role: 'transporter', rows: [] };
+    function agoTxt(d) {
+      if (!d) return null;
+      var n = Math.floor((Date.now() - new Date(d).getTime()) / 864e5);
+      return n <= 0 ? 'hoy' : n === 1 ? 'hace 1 día' : 'hace ' + n + ' días';
+    }
+    function appLink() { return location.href.split('#')[0].split('?')[0].replace(/[^\/]*$/, '') || 'https://lanzec-motoexpress-peru.github.io/lanzec/'; }
+    function inviteMsg(u) {
+      var c = CITIES[u.city] || u.city || 'tu ciudad', nm = firstName(u.name);
+      if (u.role === 'client') return 'Hola ' + nm + ' 👋, te saludamos de LANZEC MOTO EXPRESS. ¿Necesitas un taxi moto o enviar un paquete? Pide tu servicio, pon tu propio precio y los pilotos te hacen ofertas 🏍️\n' + appLink();
+      if (!u.has_sub) return 'Hola ' + nm + ' 👋, te escribimos de LANZEC MOTO EXPRESS. Hay clientes pidiendo servicios en ' + c + '. Renueva tu suscripción por Yape al 963334595 y vuelve a recibir solicitudes 🏍️\n' + appLink();
+      return 'Hola ' + nm + ' 👋, te escribimos de LANZEC MOTO EXPRESS. Vimos que hace unos días no entras a la app y hay clientes pidiendo servicios en ' + c + '. Entra, marca «Disponible» y empieza a recibir solicitudes 🏍️\n' + appLink();
+    }
+    function renderInactive() {
+      var box = $('#adminInactive'); if (!box) return;
+      var CFi = ($('#inactCity') || {}).value || '';
+      var all = inact.rows.filter(function (u) { return !CFi || u.city === CFi; });
+      var P = all.filter(function (u) { return u.role === 'transporter'; }), C = all.filter(function (u) { return u.role === 'client'; });
+      var bp = $('#inactTabP'), bc = $('#inactTabC');
+      if (bp) { bp.textContent = '🏍️ Pilotos (' + P.length + ')'; bp.className = 'btn small' + (inact.role === 'transporter' ? '' : ' secondary'); }
+      if (bc) { bc.textContent = '🙋 Clientes (' + C.length + ')'; bc.className = 'btn small' + (inact.role === 'client' ? '' : ' secondary'); }
+      if ($('#cnt-inact')) $('#cnt-inact').textContent = '(' + all.length + ')';
+      var days = ($('#inactDays') || {}).value || '7';
+      if ($('#inactNote')) $('#inactNote').textContent = inact.role === 'transporter'
+        ? 'Pilotos aprobados sin entrar a la app ni ofertar ni trabajar en ' + days + ' días o más. «Nunca desde la novedad» = no han abierto la app desde que existe este registro.'
+        : 'Clientes que no piden un servicio hace ' + days + ' días o más.';
+      var list = inact.role === 'transporter' ? P : C;
+      box.innerHTML = list.length ? list.map(function (u) {
+        var seen = agoTxt(u.last_seen), act = agoTxt(u.last_activity), inv = agoTxt(u.invited_at);
+        var lines = [];
+        if (u.role === 'transporter') {
+          lines.push('Última vez en la app: ' + (seen || 'nunca desde la novedad'));
+          lines.push('Última oferta o servicio: ' + (agoTxt(u.last_service) || 'sin servicios'));
+          lines.push('Completados: ' + (u.services || 0));
+          lines.push(u.has_sub ? 'Suscripción vigente' + (u.sub_expires ? ' hasta ' + new Date(u.sub_expires).toLocaleDateString('es-PE', { day: '2-digit', month: '2-digit' }) : '') : 'Sin suscripción activa');
+          lines.push(u.available ? '🟢 Marcado disponible' : 'No disponible');
+        } else {
+          lines.push('Último pedido: ' + (agoTxt(u.last_service) || 'nunca pidió'));
+          lines.push('Servicios pedidos: ' + (u.services || 0));
+          lines.push('Última vez en la app: ' + (seen || 'nunca desde la novedad'));
+        }
+        var ph = String(u.phone || '').replace(/\D/g, '');
+        return '<div class="admin-row"><div class="row"><b>' + esc(u.name) + '</b><span class="pill">' + esc(CITIES[u.city] || u.city || '') + '</span></div>' +
+          '<small>' + lines.map(esc).join(' · ') + (inv ? ' · <b>Invitado ' + inv + '</b>' : '') + '</small>' +
+          '<div class="actions">' +
+          (ph ? '<button class="btn small" data-a="invite" data-id="' + u.user_id + '">💬 ' + (inv ? 'Invitar de nuevo' : 'Invitar a volver') + '</button>' +
+            '<a class="btn ghost small" href="tel:' + esc(ph) + '">📞 Llamar</a>' : '<small>Sin celular registrado</small>') +
+          '</div></div>';
+      }).join('') : '<div class="empty">Nadie inactivo en esta lista 🎉</div>';
+    }
+    async function loadInactive() {
+      var box = $('#adminInactive'); if (!box) return;
+      var days = parseInt(($('#inactDays') || {}).value, 10) || 7;
+      box.innerHTML = '<div class="empty">Cargando…</div>';
+      var r = await sb.rpc('admin_inactive_users', { p_days: days });
+      if (r.error) { box.innerHTML = '<div class="empty">' + esc(friendly(r.error)) + '</div>'; return; }
+      inact.rows = r.data || [];
+      renderInactive();
+    }
+    if (isSuper && $('#inactDays')) {
+      $('#inactDays').addEventListener('change', function () { loadInactive().catch(function (e) { notice(friendly(e), true); }); });
+      $('#inactCity').addEventListener('change', renderInactive);
+      $('#inactTabP').addEventListener('click', function () { inact.role = 'transporter'; renderInactive(); });
+      $('#inactTabC').addEventListener('click', function () { inact.role = 'client'; renderInactive(); });
+    }
 
     var view = {};
     async function load() {
@@ -1127,7 +1210,7 @@
         sb.from('services').select('*').order('created_at', { ascending: false }).limit(1000),
         sb.from('complaints').select('*').order('created_at', { ascending: false }).limit(200),
         sb.from('audit_log').select('*').order('created_at', { ascending: false }).limit(100),
-        sb.from('offers').select('service_id,status').limit(2000)
+        sb.from('offers').select('service_id,status,transporter_id,price,created_at').limit(3000)
       ]);
       res.forEach(function (r) { if (r.error) throw r.error; });
       var prAll = res[0].data;
@@ -1220,18 +1303,48 @@
         '<a href="#sec-pagos" data-go="sec-pagos">💳 ' + pendPay0 + ' pagos por confirmar</a>' +
         '<a href="#sec-reclamos" data-go="sec-reclamos">📣 ' + newCo + ' reclamos nuevos</a>' +
         (perCity ? '<a href="#sec-servicios" data-go="sec-servicios">📍 ' + perCity + '</a>' : '') + '</div>';
-      var pendOffs = {};
-      offs.forEach(function (o) { if (o.status === 'pending') pendOffs[o.service_id] = 1; });
-      var stuck = sv.filter(function (x) { return x.status === 'requested' && Date.now() - new Date(x.created_at).getTime() > 10 * 6e4 && !pendOffs[x.id]; });
+      var pendBy = {}, nmOf = {};
+      offs.forEach(function (o) { if (o.status === 'pending') (pendBy[o.service_id] = pendBy[o.service_id] || []).push(o); });
+      prAll.forEach(function (p) { nmOf[p.id] = p.full_name; });
+      /* v14: sin atender = sin ofertas 5 min, o con ofertas que el cliente no acepta 10 min */
+      var stuck = [];
+      sv.forEach(function (x) {
+        if (x.status !== 'requested') return;
+        if (Date.now() - new Date(x.needed_at || x.created_at).getTime() > 864e5) return;
+        var base = Math.max(new Date(x.unattended_base || x.created_at).getTime(), x.needed_at ? new Date(x.needed_at).getTime() - 15 * 6e4 : 0);
+        var po = pendBy[x.id] || [];
+        if (!po.length) {
+          var age = (Date.now() - base) / 6e4;
+          if (age >= 5) stuck.push({ s: x, kind: 1, min: Math.floor(age), offers: [] });
+        } else {
+          var first = Math.min.apply(null, po.map(function (o) { return new Date(o.created_at).getTime(); }));
+          var ag = (Date.now() - Math.max(first, base)) / 6e4;
+          if (ag >= 10) stuck.push({ s: x, kind: 2, min: Math.floor(ag), offers: po });
+        }
+      });
+      stuck.sort(function (a, b) { return b.min - a.min; });
       var sB = $('#stuckBox');
-      if (sB) sB.innerHTML = stuck.length ? '<div class="daybox warn"><b>⚠️ ' + stuck.length + ' solicitud' + (stuck.length > 1 ? 'es' : '') + ' sin ofertas hace más de 10 minutos</b>' +
-        stuck.slice(0, 8).map(function (x) {
-          var opts = trs.filter(function (p) { var t0 = T.get(p.id); return p.account_status === 'active' && p.city === x.city && t0 && (t0.service_types || []).indexOf(x.service_type) >= 0; })
-            .map(function (p) { return '<option value="' + p.id + '">' + esc(p.full_name) + (actSub[p.id] ? '' : ' (sin suscripción)') + '</option>'; }).join('');
+      if (sB) sB.innerHTML = stuck.length ? '<div class="daybox warn"><b>⚠️ ' + stuck.length + ' solicitud' + (stuck.length > 1 ? 'es' : '') + ' sin atender</b>' +
+        stuck.slice(0, 8).map(function (it) {
+          var x = it.s, offBy = {};
+          it.offers.forEach(function (o) { offBy[o.transporter_id] = o; });
+          var cand = trs.filter(function (p) {
+            var t0 = T.get(p.id);
+            return p.account_status === 'active' && p.city === x.city && t0 && (t0.service_types || []).indexOf(x.service_type) >= 0 &&
+              (AV ? !!(AV.get(p.id) || {}).available : true);
+          }).sort(function (a, b) { return (offBy[b.id] ? 1 : 0) - (offBy[a.id] ? 1 : 0); });
+          var opts = cand.map(function (p) {
+            var o = offBy[p.id];
+            return '<option value="' + p.id + '">' + esc(p.full_name) + (o ? ' · ofertó ' + money(o.price) : '') + (!AV && !actSub[p.id] ? ' (sin suscripción)' : '') + '</option>';
+          }).join('');
+          var what = it.kind === 1 ? '🕒 sin ofertas hace ' + it.min + ' min'
+            : '💬 ' + it.offers.length + (it.offers.length > 1 ? ' ofertas' : ' oferta') + ' sin aceptar hace ' + it.min + ' min (' +
+              it.offers.map(function (o) { return esc(firstName(nmOf[o.transporter_id] || 'Piloto')) + ' ' + money(o.price); }).join(', ') + ')';
           return '<div style="margin:8px 0"><b>' + codeOf(x) + '</b> · ' + esc(x.origin) + ' → ' + esc(x.destination) + ' · ' + money(x.proposed_price) +
-            ' · hace ' + Math.round((Date.now() - new Date(x.created_at).getTime()) / 6e4) + ' min' +
-            '<div class="actions"><select data-assign="' + x.id + '"><option value="">Asignar piloto…</option>' + opts + '</select>' +
-            '<button class="btn small" data-a="assign" data-id="' + x.id + '">Asignar</button></div></div>';
+            '<br><small>' + what + ' · ' + esc(CITIES[x.city] || x.city || '') + '</small>' +
+            (opts ? '<div class="actions"><select data-assign="' + x.id + '"><option value="">Asignar piloto disponible…</option>' + opts + '</select>' +
+              '<button class="btn small" data-a="assign" data-id="' + x.id + '">Asignar</button></div>'
+              : '<div class="actions"><small>No hay pilotos disponibles en ' + esc(CITIES[x.city] || x.city || 'esta ciudad') + ' ahora.</small></div>') + '</div>';
         }).join('') + '</div>' : '';
 
       /* --- v12: administradores por ciudad (solo administrador general) --- */
@@ -1400,9 +1513,9 @@
           if (s.status === 'requested' || s.status === 'accepted' || s.status === 'in_progress') acts += sb2('Cancelar', 'cancelled', 'danger');
           var assign = '';
           if (s.status === 'requested' || s.status === 'accepted') {
-            var opts = activeTr.filter(function (p) { var t = T.get(p.id); return t && (t.service_types || []).indexOf(s.service_type) >= 0 && p.id !== s.transporter_id; })
+            var opts = activeTr.filter(function (p) { var t = T.get(p.id); return t && (t.service_types || []).indexOf(s.service_type) >= 0 && p.id !== s.transporter_id && p.city === s.city && (AV ? !!(AV.get(p.id) || {}).available : true); })
               .map(function (p) { return '<option value="' + p.id + '">' + esc(p.full_name) + (actSub[p.id] ? '' : ' (sin suscripción)') + '</option>'; }).join('');
-            assign = '<div class="actions"><select data-assign="' + s.id + '"><option value="">' + (s.status === 'accepted' ? 'Reasignar a…' : 'Asignar piloto…') + '</option>' + opts +
+            assign = '<div class="actions"><select data-assign="' + s.id + '"><option value="">' + (s.status === 'accepted' ? 'Reasignar a (disponibles)…' : 'Asignar piloto disponible…') + '</option>' + opts +
               '</select><button class="btn small" data-a="assign" data-id="' + s.id + '">' + (s.status === 'accepted' ? 'Reasignar' : 'Asignar') + '</button></div>';
           }
           return '<div class="admin-row"><div class="row"><div><b>' + (codeOf(s) ? codeOf(s) + ' · ' : '') + TYPE[s.service_type] + '</b> · ' + esc(s.origin) + ' → ' + esc(s.destination) +
@@ -1616,6 +1729,13 @@
         if (!rw) { notice('Esta persona no tiene celular registrado.', true); return; }
         window.open('https://wa.me/' + rw + '?text=' + encodeURIComponent('Hola ' + firstName(b.dataset.n) + ', tu código para recuperar tu cuenta de LANZEC es ' + b.dataset.code + '. Vale 10 minutos. No lo compartas con nadie.'), '_blank', 'noopener');
       }
+      if (a === 'invite') {
+        var iu = inact.rows.filter(function (u) { return u.user_id === id; })[0];
+        var iw = iu ? String(iu.phone || '').replace(/\D/g, '') : '';
+        if (iw.length === 9) iw = '51' + iw;
+        if (!iw) { notice('Esta persona no tiene celular registrado.', true); return; }
+        window.open('https://wa.me/' + iw + '?text=' + encodeURIComponent(inviteMsg(iu)), '_blank');
+      }
       if (a === 'sendreport') {
         if (!confirm('¿Enviar tu reporte semanal ahora? Le llegará al administrador general.')) return;
         extra = String(($('#reportNote') || {}).value || '').trim();
@@ -1654,7 +1774,7 @@
       if (a === 'assign') {
         var sel = b.parentNode.querySelector('select[data-assign]') || document.querySelector('select[data-assign="' + id + '"]');
         if (!sel || !sel.value) { notice('Primero elige un piloto.', true); return; }
-        if (!confirm('¿Asignar este servicio a ' + sel.options[sel.selectedIndex].text.replace(' (sin suscripción)', '') + '?')) return;
+        if (!confirm('¿Asignar este servicio a ' + sel.options[sel.selectedIndex].text.split(' · ')[0].replace(' (sin suscripción)', '') + '?')) return;
         extra = sel.value;
       }
       if (a === 'delete') {
@@ -1677,6 +1797,7 @@
         else if (a === 'delete') await rpc('admin_delete_user', { p_user: id });
         else if (a === 'reply') await rpc('admin_reply_complaint', { p_id: id, p_reply: extra });
         else if (a === 'recsend') await rpc('admin_mark_recovery_sent', { p_id: id });
+        else if (a === 'invite') { await rpc('admin_mark_invited', { p_user: id }); await loadInactive(); }
         else if (a === 'sendreport') await rpc('submit_weekly_report', { p_note: extra });
         else if (a === 'mkadmin') { await rpc('admin_make_city_admin', { p_email: extra.e, p_city: extra.c }); if ($('#newAdminEmail')) $('#newAdminEmail').value = ''; }
         else if (a === 'rmadmin') await rpc('admin_remove_city_admin', { p_user: id });
@@ -1706,6 +1827,7 @@
       }
       tabLinks.forEach(function (a) { a.classList.toggle('on', a.getAttribute('href') === '#' + id); });
       try { if (!isMgr) sessionStorage.setItem('adminTab', id); } catch (e) { }
+      if (id === 'sec-inactivos' && isSuper) loadInactive().catch(function (e) { notice(friendly(e), true); });
       if (isMgr) window.scrollTo(0, 0);
     }
     tabLinks.forEach(function (a) {

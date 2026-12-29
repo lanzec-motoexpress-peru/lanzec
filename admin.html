@@ -534,6 +534,7 @@
             <a class="btn ghost small" href="#sec-recuperaciones">🔑 Recuperaciones</a>
             <a class="btn ghost small" href="#sec-reportes">📄 Reportes de encargados</a>
             <a class="btn ghost small" href="#sec-auditoria">Auditoría</a>
+            <a class="btn ghost small" href="#sec-inactivos" id="navInact" style="display:none">😴 Inactivos</a>
             <a class="btn ghost small" href="#sec-admins" id="navAdmins" style="display:none">👥 Administradores</a>
         </nav>
 
@@ -573,6 +574,30 @@
         <div class="tabsec" id="tab-sec-reclamos">
             <h2 class="section-title" id="sec-reclamos">Reclamos</h2>
             <div id="adminComplaints"></div>
+        </div>
+
+        <div class="tabsec" id="tab-sec-inactivos">
+            <h2 class="section-title" id="sec-inactivos">😴 Inactivos <small id="cnt-inact"></small></h2>
+            <div class="admin-tools" style="margin-bottom:8px">
+                <select id="inactDays" aria-label="Días sin actividad">
+                    <option value="7">Sin actividad: 7 días</option>
+                    <option value="15">Sin actividad: 15 días</option>
+                    <option value="30">Sin actividad: 30 días</option>
+                </select>
+                <select id="inactCity" aria-label="Ciudad">
+                    <option value="">📍 Todas las ciudades</option>
+                    <option value="juliaca">Juliaca</option>
+                    <option value="sicuani">Sicuani</option>
+                    <option value="espinar">Espinar</option>
+                    <option value="puno">Puno</option>
+                </select>
+            </div>
+            <div class="actions" style="margin-bottom:8px">
+                <button class="btn small" id="inactTabP" type="button">🏍️ Pilotos</button>
+                <button class="btn secondary small" id="inactTabC" type="button">🙋 Clientes</button>
+            </div>
+            <p class="note" id="inactNote"></p>
+            <div id="adminInactive"></div>
         </div>
 
         <div class="tabsec" id="tab-sec-admins">
